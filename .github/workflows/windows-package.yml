@@ -1,0 +1,66 @@
+name: Windows Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust core
+        run: cargo build --release --manifest-path core/Cargo.toml
+
+      - name: Build TSF shell
+        run: |
+          cmake -S platforms/windows -B platforms/windows/build -A x64
+          cmake --build platforms/windows/build --config Release
+
+      - name: Fetch full dictionary from macOS release
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like "*macos.zip" } | Select-Object -First 1
+          if ($asset) {
+            Invoke-WebRequest $asset.browser_download_url -OutFile macos.zip
+            Expand-Archive macos.zip -DestinationPath macos-pkg
+            $tsv = Get-ChildItem -Recurse macos-pkg -Filter full.tsv | Select-Object -First 1
+            if ($tsv) { Copy-Item $tsv.FullName full.tsv }
+          }
+          if (Test-Path full.tsv) { Write-Host "full.tsv ready" } else { Write-Warning "full.tsv not found, package will use built-in dictionary only" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "dev" }
+          $stage = "XiaoXiongPinyin-$version-windows"
+          New-Item -ItemType Directory $stage | Out-Null
+          Copy-Item platforms/windows/build/Release/XiaoXiongPinyin.dll $stage/
+          Copy-Item platforms/windows/install.bat $stage/
+          Copy-Item platforms/windows/uninstall.bat $stage/
+          if (Test-Path full.tsv) { Copy-Item full.tsv $stage/ }
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+          echo "ZIP=$stage.zip" >> $env:GITHUB_ENV
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: ${{ env.ZIP }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}
+
