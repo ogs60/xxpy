@@ -81,8 +81,15 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           READOBJ="${SDK_ROOT}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readobj"
+          APK_PATH="platforms/android/app/build/outputs/apk/debug/app-debug.apk"
+          rm -rf /tmp/apk-verify
+          unzip -q "${APK_PATH}" "lib/*" -d /tmp/apk-verify
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            SO_PATH="platforms/android/app/build/intermediates/cmake/debug/obj/${abi}/libxiaoxiong_jni.so"
+            SO_PATH="/tmp/apk-verify/lib/${abi}/libxiaoxiong_jni.so"
+            if [ ! -f "${SO_PATH}" ]; then
+              echo "ERROR: missing ${SO_PATH} in APK"
+              exit 1
+            fi
             echo "=== ${abi}: needed libs ==="
             "${READOBJ}" --needed-libs "${SO_PATH}"
             if "${READOBJ}" --needed-libs "${SO_PATH}" | grep -E "xiaoxiong_core|/home/runner"; then
