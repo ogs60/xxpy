@@ -130,6 +130,11 @@ class XiaoXiongIMEService : InputMethodService() {
         currentImeOptions = attribute?.imeOptions ?: EditorInfo.IME_ACTION_NONE
     }
 
+    override fun onEvaluateInputViewShown(): Boolean {
+        super.onEvaluateInputViewShown()
+        return true
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         EngineBridge.reset()

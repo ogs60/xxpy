@@ -49,7 +49,6 @@ object EngineBridge {
     private const val PAGE_SIZE = 30
 
     init {
-        System.loadLibrary("xiaoxiong_core")
         System.loadLibrary("xiaoxiong_jni")
     }
 

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
-    android:settingsActivity="com.xiaoxiong.inputmethod.pinyin.MainActivity"
-    android:supportsInlineSuggestions="false">
+    android:settingsActivity="com.xiaoxiong.inputmethod.pinyin.MainActivity">
     <subtype
         android:icon="@drawable/ic_launcher_bear"
         android:imeSubtypeLocale="zh_CN"
