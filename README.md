@@ -45,3 +45,22 @@ cd core && cargo test
 # 启动终端交互打字测试
 cd core && cargo run --bin xx-cli
 ```
+
+## 安装
+
+### macOS
+
+1. 到 [Releases](../../releases) 下载最新的 `XiaoXiongPinyin-*-macos.zip` 并解压
+2. 双击解压目录里的 `install.command`（首次运行若被系统拦截：右键 → 打开）
+3. 系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文，添加「小熊拼音」
+4. 若列表中没有，请注销并重新登录后再添加
+
+### Windows
+
+1. 到 [Releases](../../releases) 下载最新的 `XiaoXiongPinyin-*-windows.zip` 并解压
+2. 右键 `install.bat` → 以管理员身份运行
+3. 设置 → 时间和语言 → 语言和区域 → 中文（简体）→ 语言选项 → 键盘 → 添加键盘 → 「小熊拼音」
+4. Shift 单击切换中英
+
+> 本项目为开源软件，macOS 包未做 Apple 公证。安装脚本会移除下载隔离标记，
+> 全程本地运行、无任何联网代码，源码可自行审计。词库随安装包分发。
