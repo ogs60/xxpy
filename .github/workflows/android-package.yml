@@ -35,6 +35,7 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Build Rust core (.so for arm64-v8a, armeabi-v7a, x86_64)
+        working-directory: core
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/27.2.12479018"
@@ -42,8 +43,8 @@ jobs:
             -t arm64-v8a \
             -t armeabi-v7a \
             -t x86_64 \
-            -o platforms/android/app/src/main/jniLibs \
-            build --manifest-path core/Cargo.toml --release
+            -o ../platforms/android/app/src/main/jniLibs \
+            build --release
 
       - name: Fetch full dictionary from macOS release
         run: |

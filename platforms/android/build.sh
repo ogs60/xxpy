@@ -11,12 +11,15 @@ CORE_DIR="$ROOT_DIR/core"
 ANDROID_DIR="$ROOT_DIR/platforms/android"
 
 echo "==> 1. 使用 cargo-ndk 编译 Rust 核心 (.so)..."
-cargo ndk \
-  -t arm64-v8a \
-  -t armeabi-v7a \
-  -t x86_64 \
-  -o "$ANDROID_DIR/app/src/main/jniLibs" \
-  build --manifest-path "$CORE_DIR/Cargo.toml" --release
+(
+  cd "$CORE_DIR"
+  cargo ndk \
+    -t arm64-v8a \
+    -t armeabi-v7a \
+    -t x86_64 \
+    -o "$ANDROID_DIR/app/src/main/jniLibs" \
+    build --release
+)
 
 if [ -f "$CORE_DIR/dicts/full.tsv" ]; then
   echo "==> 2. 复制完整词库到 assets/full.tsv..."
