@@ -24,6 +24,7 @@ class XiaoXiongIMEService : InputMethodService() {
     private lateinit var keyboardView: KeyboardView
     private lateinit var expandOverlay: ScrollView
     private lateinit var expandGrid: GridLayout
+    private lateinit var voiceController: VoiceInputController
 
     private var expanded = false
     private var currentImeOptions = EditorInfo.IME_ACTION_NONE
@@ -53,14 +54,21 @@ class XiaoXiongIMEService : InputMethodService() {
                 refreshUi(EngineBridge.currentState())
             }
             onToggleMode = {
+                voiceController.dismiss()
                 applyEngineState(EngineBridge.processKey(EngineKeys.TOGGLE_ENGLISH))
             }
             onClearInput = {
                 expanded = false
+                voiceController.dismiss()
                 applyEngineState(EngineBridge.processKey(EngineKeys.ESCAPE))
             }
             onHideKeyboard = {
+                voiceController.dismiss()
                 requestHideSelf(0)
+            }
+            onVoiceClick = {
+                expanded = false
+                voiceController.startVoiceInput()
             }
         }
 
@@ -69,6 +77,17 @@ class XiaoXiongIMEService : InputMethodService() {
         keyboardView = KeyboardView(this).apply {
             onKeyAction = { def -> handleVirtualKey(def) }
         }
+
+        voiceController = VoiceInputController(
+            context = this,
+            onCommitText = { text ->
+                currentInputConnection?.commitText(text, 1)
+                refreshUi(EngineBridge.currentState())
+            },
+            onSwitchInputMethod = { imeId ->
+                switchInputMethod(imeId)
+            }
+        )
 
         expandGrid = GridLayout(this).apply {
             columnCount = 4
@@ -96,6 +115,13 @@ class XiaoXiongIMEService : InputMethodService() {
         )
         bodyFrame.addView(
             expandOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        bodyFrame.addView(
+            voiceController.overlayView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -154,6 +180,17 @@ class XiaoXiongIMEService : InputMethodService() {
         keyboardView.updateState(st.chineseMode, resolveEnterLabel(), forcedLayout)
         candidateBar.render(st, expanded = false)
         expandOverlay.visibility = View.GONE
+        if (::voiceController.isInitialized) {
+            voiceController.dismiss()
+            val pendingVoiceText = VoiceBridgeState.consumePendingCommittedText()
+            if (!pendingVoiceText.isNullOrEmpty()) {
+                currentInputConnection?.commitText(pendingVoiceText, 1)
+            } else if (VoiceBridgeState.consumeAutoStartVoice()) {
+                keyboardView.post {
+                    voiceController.startVoiceInput()
+                }
+            }
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -167,6 +204,16 @@ class XiaoXiongIMEService : InputMethodService() {
         if (::expandOverlay.isInitialized) {
             expandOverlay.visibility = View.GONE
         }
+        if (::voiceController.isInitialized) {
+            voiceController.dismiss()
+        }
+    }
+
+    override fun onDestroy() {
+        if (::voiceController.isInitialized) {
+            voiceController.destroy()
+        }
+        super.onDestroy()
     }
 
     private fun handleVirtualKey(def: KeyboardView.KeyDef) {

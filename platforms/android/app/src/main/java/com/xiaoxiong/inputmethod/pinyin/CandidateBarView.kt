@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -23,6 +24,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     var onToggleMode: (() -> Unit)? = null
     var onClearInput: (() -> Unit)? = null
     var onHideKeyboard: (() -> Unit)? = null
+    var onVoiceClick: (() -> Unit)? = null
 
     private val preeditRow: LinearLayout
     private val preeditText: TextView
@@ -171,9 +173,41 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         ) {
             onHideKeyboard?.invoke()
         }
+        val voiceBtn = makeIconChip(
+            iconRes = R.drawable.ic_mic,
+            description = "语音输入"
+        ) {
+            onVoiceClick?.invoke()
+        }
         stripLayout.addView(brand)
         stripLayout.addView(modeBtn)
         stripLayout.addView(hideBtn)
+        stripLayout.addView(voiceBtn)
+    }
+
+    private fun makeIconChip(
+        iconRes: Int,
+        description: String,
+        onClick: () -> Unit
+    ): LinearLayout {
+        return LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            contentDescription = description
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#E5E7EB"))
+            }
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+            val icon = ImageView(context).apply {
+                setImageResource(iconRes)
+                setColorFilter(Color.parseColor("#374151"))
+            }
+            addView(icon, LayoutParams(dp(18), dp(18)))
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun makeChip(

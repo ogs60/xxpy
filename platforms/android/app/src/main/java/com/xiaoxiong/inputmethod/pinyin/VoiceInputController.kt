@@ -1,0 +1,461 @@
+package com.xiaoxiong.inputmethod.pinyin
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 语音输入控制器：
+ * 1) 优先使用系统 SpeechRecognizer 在键盘面板内直接完成语音识别并上屏；
+ * 2) 若无后台 RecognitionService，降级为系统语音识别弹窗或已启用的语音输入法；
+ * 3) 若均不可用，在面板内给出明确提示与输入法设置入口。
+ */
+class VoiceInputController(
+    private val context: Context,
+    private val onCommitText: (String) -> Unit,
+    private val onSwitchInputMethod: (String) -> Unit
+) {
+
+    val overlayView: LinearLayout
+
+    private val micCircle: LinearLayout
+    private val micIcon: ImageView
+    private val statusText: TextView
+    private val previewText: TextView
+    private val secondaryBtn: TextView
+    private val primaryBtn: TextView
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var sessionId = 0L
+    private var listening = false
+
+    private enum class SecondaryAction {
+        NONE,
+        SYSTEM_DIALOG,
+        IME_SETTINGS
+    }
+
+    private enum class PrimaryAction {
+        FINISH_LISTENING,
+        RETRY
+    }
+
+    private var secondaryAction = SecondaryAction.NONE
+    private var primaryAction = PrimaryAction.FINISH_LISTENING
+
+    init {
+        overlayView = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#F5F7FA"))
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+            isClickable = true
+            visibility = View.GONE
+        }
+
+        micCircle = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#DBEAFE"))
+            }
+        }
+        micIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_mic)
+            setColorFilter(Color.parseColor("#2563EB"))
+        }
+        micCircle.addView(micIcon, LinearLayout.LayoutParams(dp(28), dp(28)))
+
+        statusText = TextView(context).apply {
+            setTextColor(Color.parseColor("#111827"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+        }
+
+        previewText = TextView(context).apply {
+            setTextColor(Color.parseColor("#4B5563"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            maxLines = 3
+            setPadding(dp(8), dp(2), dp(8), dp(12))
+        }
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val cancelBtn = makeButton("取消", primary = false) {
+            dismiss()
+        }
+        secondaryBtn = makeButton("系统语音", primary = false) {
+            when (secondaryAction) {
+                SecondaryAction.SYSTEM_DIALOG -> {
+                    dismiss()
+                    VoiceBridgeActivity.launchSystemRecognize(context)
+                }
+                SecondaryAction.IME_SETTINGS -> {
+                    dismiss()
+                    openInputMethodSettings()
+                }
+                SecondaryAction.NONE -> Unit
+            }
+        }.apply {
+            visibility = View.GONE
+        }
+        primaryBtn = makeButton("说完", primary = true) {
+            when (primaryAction) {
+                PrimaryAction.FINISH_LISTENING -> {
+                    if (listening) {
+                        statusText.text = "正在识别结果..."
+                        primaryBtn.isEnabled = false
+                        speechRecognizer?.stopListening()
+                    }
+                }
+                PrimaryAction.RETRY -> startVoiceInput()
+            }
+        }
+
+        btnRow.addView(cancelBtn)
+        btnRow.addView(secondaryBtn)
+        btnRow.addView(primaryBtn)
+
+        overlayView.addView(micCircle, LinearLayout.LayoutParams(dp(56), dp(56)))
+        overlayView.addView(
+            statusText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        overlayView.addView(
+            previewText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        overlayView.addView(
+            btnRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+
+    fun startVoiceInput() {
+        // 1) 麦克风权限检查
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            VoiceBridgeActivity.launchPermissionRequest(context)
+            return
+        }
+
+        // 2) 优先用 SpeechRecognizer 在键盘面板内直接识别
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            startInlineSpeechRecognizer()
+            return
+        }
+
+        // 3) 其次尝试系统语音识别 Activity
+        if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+            VoiceBridgeActivity.launchSystemRecognize(context)
+            return
+        }
+
+        // 4) 尝试切换到其他已启用的语音输入法
+        val voiceImeId = findEnabledVoiceImeId()
+        if (voiceImeId != null) {
+            onSwitchInputMethod(voiceImeId)
+            return
+        }
+
+        // 5) 没有任何可用系统语音引擎时，给出友好提示
+        showUnavailableState()
+    }
+
+    fun dismiss() {
+        sessionId++
+        listening = false
+        cancelRecognizer()
+        overlayView.visibility = View.GONE
+        micCircle.scaleX = 1f
+        micCircle.scaleY = 1f
+    }
+
+    fun destroy() {
+        dismiss()
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Throwable) {
+            // 忽略销毁异常
+        }
+        speechRecognizer = null
+    }
+
+    private fun startInlineSpeechRecognizer() {
+        val currentSession = ++sessionId
+        cancelRecognizer()
+
+        val recognizer = ensureRecognizer()
+        if (recognizer == null) {
+            if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+                VoiceBridgeActivity.launchSystemRecognize(context)
+            } else {
+                showErrorState("语音识别初始化失败")
+            }
+            return
+        }
+
+        listening = true
+        setMicActiveStyle(true)
+        statusText.text = "正在启动麦克风..."
+        previewText.text = "请用中文说出你想输入的内容"
+        secondaryAction = SecondaryAction.NONE
+        secondaryBtn.visibility = View.GONE
+        primaryAction = PrimaryAction.FINISH_LISTENING
+        primaryBtn.text = "说完"
+        primaryBtn.isEnabled = true
+        primaryBtn.visibility = View.VISIBLE
+        overlayView.visibility = View.VISIBLE
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (currentSession != sessionId) return
+                statusText.text = "正在聆听，请说话..."
+            }
+
+            override fun onBeginningOfSpeech() {
+                if (currentSession != sessionId) return
+                statusText.text = "正在识别..."
+            }
+
+            override fun onRmsChanged(rmsdB: Float) {
+                if (currentSession != sessionId || !listening) return
+                val normalized = max(0f, min(1f, (rmsdB + 2f) / 12f))
+                val scale = 1f + normalized * 0.16f
+                micCircle.scaleX = scale
+                micCircle.scaleY = scale
+            }
+
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+            override fun onEndOfSpeech() {
+                if (currentSession != sessionId) return
+                listening = false
+                micCircle.scaleX = 1f
+                micCircle.scaleY = 1f
+                statusText.text = "正在生成文字..."
+                primaryBtn.isEnabled = false
+            }
+
+            override fun onError(error: Int) {
+                if (currentSession != sessionId) return
+                listening = false
+                micCircle.scaleX = 1f
+                micCircle.scaleY = 1f
+                showErrorState(mapErrorMessage(error))
+            }
+
+            override fun onResults(results: Bundle?) {
+                if (currentSession != sessionId) return
+                listening = false
+                micCircle.scaleX = 1f
+                micCircle.scaleY = 1f
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (text.isNotEmpty()) {
+                    dismiss()
+                    onCommitText(text)
+                } else {
+                    showErrorState("未识别到语音，请重试")
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (currentSession != sessionId) return
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (partial.isNotEmpty()) {
+                    previewText.text = partial
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+
+        try {
+            recognizer.startListening(intent)
+        } catch (_: Throwable) {
+            listening = false
+            if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+                dismiss()
+                VoiceBridgeActivity.launchSystemRecognize(context)
+            } else {
+                showErrorState("无法启动语音识别服务")
+            }
+        }
+    }
+
+    private fun showErrorState(message: String) {
+        setMicActiveStyle(false)
+        statusText.text = message
+        previewText.text = "点击“重试”继续语音输入，或点击“取消”返回键盘"
+        primaryAction = PrimaryAction.RETRY
+        primaryBtn.text = "重试"
+        primaryBtn.isEnabled = true
+        primaryBtn.visibility = View.VISIBLE
+
+        if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+            secondaryAction = SecondaryAction.SYSTEM_DIALOG
+            secondaryBtn.text = "系统语音"
+            secondaryBtn.visibility = View.VISIBLE
+        } else {
+            secondaryAction = SecondaryAction.NONE
+            secondaryBtn.visibility = View.GONE
+        }
+        overlayView.visibility = View.VISIBLE
+    }
+
+    private fun showUnavailableState() {
+        setMicActiveStyle(false)
+        statusText.text = "未检测到系统语音识别服务"
+        previewText.text = "当前系统未向第三方输入法开放语音识别服务，可在输入法设置中启用系统语音输入"
+        primaryBtn.visibility = View.GONE
+        secondaryAction = SecondaryAction.IME_SETTINGS
+        secondaryBtn.text = "输入法设置"
+        secondaryBtn.visibility = View.VISIBLE
+        overlayView.visibility = View.VISIBLE
+    }
+
+    private fun setMicActiveStyle(active: Boolean) {
+        val bg = micCircle.background as? GradientDrawable ?: return
+        if (active) {
+            bg.setColor(Color.parseColor("#DBEAFE"))
+            micIcon.setColorFilter(Color.parseColor("#2563EB"))
+        } else {
+            bg.setColor(Color.parseColor("#E5E7EB"))
+            micIcon.setColorFilter(Color.parseColor("#6B7280"))
+        }
+    }
+
+    private fun ensureRecognizer(): SpeechRecognizer? {
+        if (speechRecognizer == null) {
+            speechRecognizer = try {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return speechRecognizer
+    }
+
+    private fun cancelRecognizer() {
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Throwable) {
+            // 忽略取消异常
+        }
+    }
+
+    private fun findEnabledVoiceImeId(): String? {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            ?: return null
+        return imm.enabledInputMethodList
+            .firstOrNull { imi ->
+                imi.packageName != context.packageName &&
+                    imm.getEnabledInputMethodSubtypeList(imi, true).any { it.mode == "voice" }
+            }
+            ?.id
+    }
+
+    private fun openInputMethodSettings() {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Throwable) {
+            // 忽略跳转异常
+        }
+    }
+
+    private fun mapErrorMessage(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "麦克风录音失败"
+        SpeechRecognizer.ERROR_CLIENT -> "语音服务连接异常"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "未获得麦克风权限"
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时"
+        SpeechRecognizer.ERROR_NO_MATCH -> "未听清，请再说一次"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音服务忙，请重试"
+        SpeechRecognizer.ERROR_SERVER -> "系统语音服务返回异常"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "未检测到说话"
+        else -> "语音识别失败 ($error)"
+    }
+
+    private fun makeButton(label: String, primary: Boolean, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            setTextColor(if (primary) Color.WHITE else Color.parseColor("#374151"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(if (primary) Color.parseColor("#2563EB") else Color.parseColor("#E5E7EB"))
+            }
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            v.toFloat(),
+            context.resources.displayMetrics
+        ).toInt()
+}
