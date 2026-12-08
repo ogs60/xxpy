@@ -1,0 +1,39 @@
+#pragma once
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <msctf.h>
+#include <string>
+#include <vector>
+
+// 小熊拼音 Windows TSF 外壳
+// CLSID: {60784724-18E6-42B0-BEAF-58268A3EA1DC}
+static const CLSID CLSID_XiaoXiongIME =
+{ 0x60784724, 0x18e6, 0x42b0, { 0xbe, 0xaf, 0x58, 0x26, 0x8a, 0x3e, 0xa1, 0xdc } };
+
+// Language profile GUID: {291E3A15-336F-47B2-A408-DF6ACDD71CD4}
+static const GUID GUID_XiaoXiongProfile =
+{ 0x291e3a15, 0x336f, 0x47b2, { 0xa4, 0x08, 0xdf, 0x6a, 0xcd, 0xd7, 0x1c, 0xd4 } };
+
+static const WCHAR kServiceName[] = L"小熊拼音";
+static const LANGID kLangId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED); // 0x0804
+
+extern HINSTANCE g_hInst;
+extern LONG g_cRefDll;
+
+inline std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    if (n <= 0) return L"";
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+inline std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return "";
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}

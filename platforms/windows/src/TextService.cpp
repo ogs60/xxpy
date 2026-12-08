@@ -1,0 +1,432 @@
+#include "TextService.h"
+#include <shlobj.h>
+#include <cstdint>
+
+extern "C" {
+#include "xiaoxiong.h"
+}
+
+// ---------- edit session helper ----------
+class CEditSession : public ITfEditSession {
+public:
+    CEditSession(std::function<HRESULT(TfEditCookie)> fn) : fn_(std::move(fn)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = this; AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override { return fn_(ec); }
+private:
+    LONG ref_ = 1;
+    std::function<HRESULT(TfEditCookie)> fn_;
+};
+
+// ---------- engine init ----------
+static std::wstring DllDir() {
+    WCHAR path[MAX_PATH] = {};
+    GetModuleFileNameW(g_hInst, path, MAX_PATH);
+    std::wstring s = path;
+    size_t pos = s.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? L"." : s.substr(0, pos);
+}
+
+void CTextService::InitEngine() {
+    if (engine_) return;
+    engine_ = xx_engine_new();
+    if (!engine_) return;
+
+    // 完整词库：DLL 同目录 full.tsv（存在才加载）。
+    std::wstring dictPath = DllDir() + L"\\full.tsv";
+    if (GetFileAttributesW(dictPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        xx_engine_load_dict(engine_, WideToUtf8(dictPath).c_str());
+
+    // 用户词库：%APPDATA%\XiaoXiongPinyin\user.tsv
+    WCHAR appData[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData))) {
+        std::wstring dir = std::wstring(appData) + L"\\XiaoXiongPinyin";
+        CreateDirectoryW(dir.c_str(), nullptr); // 已存在则忽略错误
+        std::wstring userPath = dir + L"\\user.tsv";
+        xx_engine_set_user_dict(engine_, WideToUtf8(userPath).c_str());
+    }
+}
+
+// ---------- lifecycle ----------
+CTextService::CTextService() { InterlockedIncrement(&g_cRefDll); }
+CTextService::~CTextService() {
+    if (composition_) composition_->Release();
+    if (engine_) xx_engine_free(engine_);
+    if (threadMgr_) threadMgr_->Release();
+    InterlockedDecrement(&g_cRefDll);
+}
+
+STDMETHODIMP CTextService::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_INVALIDARG;
+    *ppv = nullptr;
+    if (IsEqualIID(riid, IID_IUnknown) ||
+        IsEqualIID(riid, IID_ITfTextInputProcessor))
+        *ppv = (ITfTextInputProcessor*)this;
+    else if (IsEqualIID(riid, IID_ITfKeyEventSink))
+        *ppv = (ITfKeyEventSink*)this;
+    else if (IsEqualIID(riid, IID_ITfCompositionSink))
+        *ppv = (ITfCompositionSink*)this;
+    else if (IsEqualIID(riid, IID_ITfThreadMgrEventSink))
+        *ppv = (ITfThreadMgrEventSink*)this;
+    if (*ppv) { AddRef(); return S_OK; }
+    return E_NOINTERFACE;
+}
+STDMETHODIMP_(ULONG) CTextService::AddRef() { return InterlockedIncrement(&refCount_); }
+STDMETHODIMP_(ULONG) CTextService::Release() {
+    LONG r = InterlockedDecrement(&refCount_);
+    if (r == 0) delete this;
+    return r;
+}
+
+STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
+    threadMgr_ = ptm;
+    threadMgr_->AddRef();
+    clientId_ = tid;
+
+    ITfKeystrokeMgr* keyMgr = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
+        keyMgr->AdviseKeyEventSink(clientId_, (ITfKeyEventSink*)this, TRUE);
+        keyMgr->Release();
+    }
+    ITfSource* source = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfSource, (void**)&source))) {
+        source->AdviseSink(IID_ITfThreadMgrEventSink, (ITfThreadMgrEventSink*)this,
+                           &threadMgrSinkCookie_);
+        source->Release();
+    }
+    InitEngine();
+    candWnd_.Create(g_hInst);
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::Deactivate() {
+    candWnd_.Destroy();
+    if (threadMgr_) {
+        ITfKeystrokeMgr* keyMgr = nullptr;
+        if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
+            keyMgr->UnadviseKeyEventSink(clientId_);
+            keyMgr->Release();
+        }
+        if (threadMgrSinkCookie_ != TF_INVALID_COOKIE) {
+            ITfSource* source = nullptr;
+            if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfSource, (void**)&source))) {
+                source->UnadviseSink(threadMgrSinkCookie_);
+                source->Release();
+            }
+            threadMgrSinkCookie_ = TF_INVALID_COOKIE;
+        }
+        threadMgr_->Release();
+        threadMgr_ = nullptr;
+    }
+    clientId_ = 0; // TF_CLIENTID_NULL
+    return S_OK;
+}
+
+// ---------- composition plumbing ----------
+HRESULT CTextService::RequestEdit(ITfContext* pic, bool write,
+                                  std::function<HRESULT(TfEditCookie)> fn) {
+    auto* session = new CEditSession(std::move(fn));
+    HRESULT hrSession = S_OK;
+    DWORD flags = TF_ES_SYNC | (write ? TF_ES_READWRITE : TF_ES_READ);
+    HRESULT hr = pic->RequestEditSession(clientId_, session, flags, &hrSession);
+    session->Release();
+    return SUCCEEDED(hr) ? hrSession : hr;
+}
+
+HRESULT CTextService::StartComposition(ITfContext* pic, TfEditCookie ec) {
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    HRESULT hr = pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched);
+    if (FAILED(hr) || fetched == 0) return E_FAIL;
+
+    ITfContextComposition* ctxComp = nullptr;
+    hr = pic->QueryInterface(IID_ITfContextComposition, (void**)&ctxComp);
+    if (SUCCEEDED(hr)) {
+        hr = ctxComp->StartComposition(ec, sel.range, (ITfCompositionSink*)this, &composition_);
+        ctxComp->Release();
+    }
+    sel.range->Release();
+    return hr;
+}
+
+HRESULT CTextService::SetCompositionText(ITfContext* pic, TfEditCookie ec,
+                                         const std::wstring& text) {
+    if (!composition_) return E_FAIL;
+    ITfRange* range = nullptr;
+    HRESULT hr = composition_->GetRange(&range);
+    if (FAILED(hr)) return hr;
+    hr = range->SetText(ec, 0, text.c_str(), (LONG)text.size());
+    if (SUCCEEDED(hr)) {
+        ITfRange* caret = nullptr;
+        if (SUCCEEDED(range->Clone(&caret))) {
+            caret->Collapse(ec, TF_ANCHOR_END);
+            TF_SELECTION sel = { caret, { TF_AE_NONE, FALSE } };
+            pic->SetSelection(ec, 1, &sel);
+            caret->Release();
+        }
+    }
+    range->Release();
+    return hr;
+}
+
+HRESULT CTextService::EndComposition(ITfContext* pic, TfEditCookie ec,
+                                     const std::wstring& finalText) {
+    if (!composition_) return S_OK;
+    SetCompositionText(pic, ec, finalText);
+    composition_->EndComposition(ec);
+    composition_->Release();
+    composition_ = nullptr;
+    return S_OK;
+}
+
+HRESULT CTextService::InsertText(ITfContext* pic, TfEditCookie ec,
+                                 const std::wstring& text) {
+    if (text.empty()) return S_OK;
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    HRESULT hr = pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched);
+    if (FAILED(hr) || fetched == 0) return E_FAIL;
+    ITfRange* range = sel.range;
+    hr = range->SetText(ec, 0, text.c_str(), (LONG)text.size());
+    if (SUCCEEDED(hr)) {
+        range->Collapse(ec, TF_ANCHOR_END);
+        TF_SELECTION newsel = { range, { TF_AE_NONE, FALSE } };
+        pic->SetSelection(ec, 1, &newsel);
+    }
+    range->Release();
+    return hr;
+}
+
+POINT CTextService::AnchorPoint(ITfContext* pic, TfEditCookie ec) {
+    POINT pt = { 100, 100 };
+    GetCursorPos(&pt);
+    ITfRange* range = nullptr;
+    if (composition_) {
+        if (FAILED(composition_->GetRange(&range))) return pt;
+    } else {
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (FAILED(pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
+            fetched == 0)
+            return pt;
+        range = sel.range;
+    }
+    ITfContextView* view = nullptr;
+    if (SUCCEEDED(pic->GetActiveView(&view)) && view) {
+        RECT rc = {};
+        BOOL clipped = FALSE;
+        if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped))) {
+            pt.x = rc.left;
+            pt.y = rc.bottom + 2;
+        }
+        view->Release();
+    }
+    range->Release();
+    return pt;
+}
+
+// 把核心状态应用到文档与候选窗。
+void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
+    state_ = st;
+    POINT anchor = { 100, 100 };
+    bool needAnchor = !st.preedit.empty() || AssocShowing();
+    RequestEdit(pic, true, [&](TfEditCookie ec) -> HRESULT {
+        if (st.hasCommitted && !st.committedText.empty()) {
+            if (composition_)
+                EndComposition(pic, ec, st.committedText);
+            else
+                InsertText(pic, ec, st.committedText);
+        }
+        if (!st.preedit.empty()) {
+            if (!composition_) {
+                HRESULT hr = StartComposition(pic, ec);
+                if (FAILED(hr)) return hr;
+            }
+            SetCompositionText(pic, ec, st.preedit);
+        } else if (composition_) {
+            EndComposition(pic, ec, L"");
+        }
+        if (needAnchor) anchor = AnchorPoint(pic, ec);
+        return S_OK;
+    });
+
+    if (!st.preedit.empty()) {
+        candWnd_.Show(st.rawInput, st.candidates, st.highlightedIndex,
+                      st.page, st.totalPages, anchor);
+    } else if (AssocShowing()) {
+        candWnd_.Show(L"联想", st.associations, 0, 0, 1, anchor);
+    } else {
+        candWnd_.Hide();
+    }
+}
+
+// ---------- key handling ----------
+static bool KeyDown(int vk) { return (GetKeyState(vk) & 0x8000) != 0; }
+
+// 用当前键盘布局把 VK 转成字符（不改变死键状态）。
+static bool VkToChar(WPARAM wParam, WCHAR& ch) {
+    BYTE keyState[256] = {};
+    if (!GetKeyboardState(keyState)) return false;
+    WCHAR buf[4] = {};
+    UINT scan = MapVirtualKeyW((UINT)wParam, MAPVK_VK_TO_VSC);
+    int n = ToUnicodeEx((UINT)wParam, scan, keyState, buf, 4, 0,
+                        GetKeyboardLayout(0));
+    if (n != 1) return false;
+    ch = buf[0];
+    return true;
+}
+
+bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const {
+    codepoint = 0;
+    switch (wParam) {
+    case VK_BACK:   keyKind = XX_KEY_BACKSPACE;   return true;
+    case VK_SPACE:  keyKind = XX_KEY_SPACE;       return true;
+    case VK_RETURN: keyKind = XX_KEY_ENTER;       return true;
+    case VK_ESCAPE: keyKind = XX_KEY_ESCAPE;      return true;
+    case VK_PRIOR:  keyKind = XX_KEY_PAGE_UP;     return true;
+    case VK_NEXT:   keyKind = XX_KEY_PAGE_DOWN;   return true;
+    case VK_LEFT: case VK_UP:    keyKind = XX_KEY_SELECT_PREV; return true;
+    case VK_RIGHT: case VK_DOWN: keyKind = XX_KEY_SELECT_NEXT; return true;
+    default: break;
+    }
+    WCHAR ch = 0;
+    if (!VkToChar(wParam, ch)) return false;
+    if (ch >= L'1' && ch <= L'9' && AssocShowing()) {
+        keyKind = XX_KEY_SELECT_ASSOC;
+        codepoint = (uint32_t)(ch - L'1');
+        return true;
+    }
+    keyKind = XX_KEY_CHAR;
+    codepoint = (uint32_t)ch;
+    return true;
+}
+
+// OnTestKeyDown 不能调用引擎（会改状态），按当前状态预测是否吃键。
+bool CTextService::PredictEaten(WPARAM wParam) const {
+    if (KeyDown(VK_CONTROL) || KeyDown(VK_MENU) ||
+        KeyDown(VK_LWIN) || KeyDown(VK_RWIN))
+        return false;
+    if (!state_.chineseMode) return false;
+    if (GetKeyState(VK_CAPITAL) & 0x0001) return false; // CapsLock 透传大写
+
+    switch (wParam) {
+    case VK_BACK: case VK_SPACE: case VK_RETURN: case VK_ESCAPE:
+    case VK_PRIOR: case VK_NEXT:
+    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+        return Composing();
+    default: break;
+    }
+    WCHAR ch = 0;
+    if (!VkToChar(wParam, ch)) return false;
+    if (ch >= L'a' && ch <= L'z') return true;
+    if (ch >= L'A' && ch <= L'Z') return true;
+    if (Composing()) {
+        // 数字选词、- = 翻页、' 分隔、标点上屏 —— 引擎都处理
+        if ((ch >= L'1' && ch <= L'9') || ch == L'-' || ch == L'=' || ch == L'\'')
+            return true;
+        if (ch < 128 && ispunct((int)ch)) return true;
+        return false;
+    }
+    if (AssocShowing() && ch >= L'1' && ch <= L'9') return true;
+    // 非组词态中文标点映射
+    if (ch < 128 && ispunct((int)ch)) return true;
+    return false;
+}
+
+bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint) {
+    if (!engine_) return false;
+    char* json = xx_engine_process_key(engine_, keyKind, codepoint);
+    if (!json) return false;
+    EngineState st;
+    bool ok = ParseEngineState(json, st);
+    xx_string_free(json);
+    if (!ok) return false;
+    if (!st.handled) {
+        // 引擎没吃这个键：同步状态（联想可能被清掉），透传给应用。
+        state_ = st;
+        if (!Composing() && !AssocShowing()) candWnd_.Hide();
+        return false;
+    }
+    ApplyState(pic, st);
+    return true;
+}
+
+STDMETHODIMP CTextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) {
+    *pfEaten = PredictEaten(wParam) ? TRUE : FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) {
+    *pfEaten = FALSE;
+    if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
+        if (!shiftDown_) { shiftDown_ = true; shiftTapClean_ = true; }
+        return S_OK;
+    }
+    shiftTapClean_ = false;
+    if (!PredictEaten(wParam)) return S_OK;
+    uint32_t keyKind = 0, codepoint = 0;
+    if (!MapKey(wParam, keyKind, codepoint)) return S_OK;
+    *pfEaten = DispatchKey(pic, keyKind, codepoint) ? TRUE : FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) {
+    *pfEaten = FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) {
+    *pfEaten = FALSE;
+    if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
+        bool tap = shiftDown_ && shiftTapClean_ &&
+                   !KeyDown(VK_CONTROL) && !KeyDown(VK_MENU);
+        shiftDown_ = false;
+        shiftTapClean_ = false;
+        if (tap && engine_) {
+            // Shift 单击切换中英（与 macOS 外壳一致）。
+            DispatchKey(pic, XX_KEY_TOGGLE_ENGLISH, 0);
+        }
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) {
+    *pfEaten = FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground) {
+    if (!fForeground) candWnd_.Hide();
+    return S_OK;
+}
+
+STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition* pComposition) {
+    if (composition_ == pComposition) {
+        composition_->Release();
+        composition_ = nullptr;
+        if (engine_) xx_engine_reset(engine_);
+        state_ = EngineState{};
+        candWnd_.Hide();
+    }
+    return S_OK;
+}
+
+// ITfThreadMgrEventSink
+STDMETHODIMP CTextService::OnInitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
+STDMETHODIMP CTextService::OnUninitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
+STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*) {
+    if (!pdimFocus) candWnd_.Hide();
+    return S_OK;
+}
+STDMETHODIMP CTextService::OnPushContext(ITfContext*) { return S_OK; }
+STDMETHODIMP CTextService::OnPopContext(ITfContext*) { return S_OK; }
