@@ -1,0 +1,1 @@
+-keep class com.xiaoxiong.inputmethod.pinyin.EngineBridge { *; }

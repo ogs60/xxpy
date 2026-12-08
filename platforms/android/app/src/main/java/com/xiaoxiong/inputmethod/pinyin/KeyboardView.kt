@@ -1,0 +1,459 @@
+package com.xiaoxiong.inputmethod.pinyin
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.roundToInt
+
+/**
+ * 自绘低延迟 Android 软键盘（支持 26 键、数字/符号双页、中英切换、双指连击不丢键与长按连删）。
+ */
+class KeyboardView(context: Context) : View(context) {
+
+    enum class LayoutMode {
+        PINYIN_26,
+        SYMBOLS_123,
+        SYMBOLS_MORE
+    }
+
+    enum class KeyAction {
+        CHAR,
+        BACKSPACE,
+        SPACE,
+        ENTER,
+        SHIFT,
+        APOSTROPHE,
+        MODE_TOGGLE,
+        LAYOUT_123,
+        LAYOUT_MORE,
+        LAYOUT_ALPHA
+    }
+
+    data class KeyDef(
+        val label: String,
+        val action: KeyAction,
+        val code: Char = '\u0000',
+        val weight: Float = 1f,
+        val isAccent: Boolean = false,
+        val isFunctional: Boolean = false
+    )
+
+    private data class KeyBox(
+        val def: KeyDef,
+        val rect: RectF
+    )
+
+    var onKeyAction: ((KeyDef) -> Unit)? = null
+
+    private var layoutMode = LayoutMode.PINYIN_26
+    private var chineseMode = true
+    private var shiftOn = false
+    private var capsLock = false
+    private var enterLabel = "换行"
+    private var lastShiftTapTime = 0L
+
+    private val keyBoxes = mutableListOf<KeyBox>()
+    private val activePointers = mutableMapOf<Int, KeyBox>()
+    private var previewBox: KeyBox? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var repeatRunnable: Runnable? = null
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E6E9EF")
+    }
+    private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+    }
+    private val keyPressedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CBD5E1")
+    }
+    private val funcKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D1D6E0")
+    }
+    private val accentKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2563EB")
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#26000000")
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#111827")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT
+    }
+    private val accentTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+    }
+    private val popupStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CBD5E1")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+
+    private val rowHeightPx = dp(52f)
+    private val keyGapX = dp(5f)
+    private val keyGapY = dp(7f)
+    private val cornerRadius = dp(7f)
+    private val topPadding = dp(8f)
+    private val bottomPadding = dp(10f)
+    private val sidePadding = dp(5f)
+
+    fun updateState(chinese: Boolean, enterText: String, forceMode: LayoutMode? = null) {
+        chineseMode = chinese
+        enterLabel = enterText
+        if (forceMode != null) {
+            layoutMode = forceMode
+        }
+        rebuildBoxes(width, height)
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val totalH = (topPadding + bottomPadding + rowHeightPx * 4 + keyGapY * 3).roundToInt()
+        setMeasuredDimension(w, totalH)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rebuildBoxes(w, h)
+    }
+
+    private fun buildRows(): List<List<KeyDef>> {
+        return when (layoutMode) {
+            LayoutMode.PINYIN_26 -> {
+                val upper = !chineseMode && (shiftOn || capsLock)
+                fun ch(c: Char): KeyDef {
+                    val out = if (upper) c.uppercaseChar() else c
+                    return KeyDef(out.toString(), KeyAction.CHAR, out)
+                }
+
+                val row1 = "qwertyuiop".map { ch(it) }
+                val row2 = "asdfghjkl".map { ch(it) }
+                val row3Left = if (chineseMode) {
+                    KeyDef("分词 '", KeyAction.APOSTROPHE, '\'', weight = 1.45f, isFunctional = true)
+                } else {
+                    val shiftLabel = when {
+                        capsLock -> "⇪"
+                        shiftOn -> "⬆"
+                        else -> "⇧"
+                    }
+                    KeyDef(shiftLabel, KeyAction.SHIFT, weight = 1.45f, isFunctional = true)
+                }
+                val row3 = listOf(row3Left) +
+                    "zxcvbnm".map { ch(it) } +
+                    listOf(KeyDef("⌫", KeyAction.BACKSPACE, weight = 1.45f, isFunctional = true))
+
+                val commaChar = ','
+                val dotChar = '.'
+                val spaceLabel = if (chineseMode) "空格 · 中" else "Space · EN"
+                val modeLabel = if (chineseMode) "中/英" else "英/中"
+                val row4 = listOf(
+                    KeyDef("123", KeyAction.LAYOUT_123, weight = 1.35f, isFunctional = true),
+                    KeyDef(if (chineseMode) "，" else ",", KeyAction.CHAR, commaChar, weight = 0.9f),
+                    KeyDef(spaceLabel, KeyAction.SPACE, ' ', weight = 3.5f),
+                    KeyDef(if (chineseMode) "。" else ".", KeyAction.CHAR, dotChar, weight = 0.9f),
+                    KeyDef(modeLabel, KeyAction.MODE_TOGGLE, weight = 1.25f, isFunctional = true),
+                    KeyDef(enterLabel, KeyAction.ENTER, weight = 1.6f, isAccent = true)
+                )
+                listOf(row1, row2, row3, row4)
+            }
+
+            LayoutMode.SYMBOLS_123 -> {
+                val row1 = "1234567890".map { KeyDef(it.toString(), KeyAction.CHAR, it) }
+                val row2Chars = listOf('-', '/', ':', ';', '(', ')', if (chineseMode) '￥' else '$', '&', '@', '"')
+                val row2 = row2Chars.map {
+                    // ￥ 按键映射成 '$' 给核心转出人民币符号，避免非 ASCII 丢字符
+                    val code = if (it == '￥') '$' else it
+                    KeyDef(it.toString(), KeyAction.CHAR, code)
+                }
+                val row3 = listOf(
+                    KeyDef("#+=", KeyAction.LAYOUT_MORE, weight = 1.45f, isFunctional = true),
+                    KeyDef(".", KeyAction.CHAR, '.'),
+                    KeyDef(",", KeyAction.CHAR, ','),
+                    KeyDef("?", KeyAction.CHAR, '?'),
+                    KeyDef("!", KeyAction.CHAR, '!'),
+                    KeyDef("'", KeyAction.CHAR, '\''),
+                    KeyDef("~", KeyAction.CHAR, '~'),
+                    KeyDef("\\", KeyAction.CHAR, '\\'),
+                    KeyDef("⌫", KeyAction.BACKSPACE, weight = 1.45f, isFunctional = true)
+                )
+                val row4 = listOf(
+                    KeyDef("返回", KeyAction.LAYOUT_ALPHA, weight = 1.6f, isFunctional = true),
+                    KeyDef(if (chineseMode) "、" else "/", KeyAction.CHAR, if (chineseMode) '\\' else '/', weight = 1.0f),
+                    KeyDef(if (chineseMode) "空格" else "Space", KeyAction.SPACE, ' ', weight = 4.2f),
+                    KeyDef(if (chineseMode) "：" else ":", KeyAction.CHAR, ':', weight = 1.0f),
+                    KeyDef(enterLabel, KeyAction.ENTER, weight = 1.7f, isAccent = true)
+                )
+                listOf(row1, row2, row3, row4)
+            }
+
+            LayoutMode.SYMBOLS_MORE -> {
+                val row1 = "[]{}#%^*+=".map { KeyDef(it.toString(), KeyAction.CHAR, it) }
+                val row2 = listOf('_', '\\', '|', '~', '<', '>', '`', '$', '^', '-').map {
+                    KeyDef(it.toString(), KeyAction.CHAR, it)
+                }
+                val row3 = listOf(
+                    KeyDef("123", KeyAction.LAYOUT_123, weight = 1.45f, isFunctional = true),
+                    KeyDef("《", KeyAction.CHAR, '<'),
+                    KeyDef("》", KeyAction.CHAR, '>'),
+                    KeyDef("【", KeyAction.CHAR, '['),
+                    KeyDef("】", KeyAction.CHAR, ']'),
+                    KeyDef("（", KeyAction.CHAR, '('),
+                    KeyDef("）", KeyAction.CHAR, ')'),
+                    KeyDef("……", KeyAction.CHAR, '^'),
+                    KeyDef("⌫", KeyAction.BACKSPACE, weight = 1.45f, isFunctional = true)
+                )
+                val row4 = listOf(
+                    KeyDef("返回", KeyAction.LAYOUT_ALPHA, weight = 1.6f, isFunctional = true),
+                    KeyDef("——", KeyAction.CHAR, '_', weight = 1.0f),
+                    KeyDef(if (chineseMode) "空格" else "Space", KeyAction.SPACE, ' ', weight = 4.2f),
+                    KeyDef("·", KeyAction.CHAR, '`', weight = 1.0f),
+                    KeyDef(enterLabel, KeyAction.ENTER, weight = 1.7f, isAccent = true)
+                )
+                listOf(row1, row2, row3, row4)
+            }
+        }
+    }
+
+    private fun rebuildBoxes(w: Int, h: Int) {
+        keyBoxes.clear()
+        if (w <= 0 || h <= 0) return
+
+        val rows = buildRows()
+        val usableW = w - sidePadding * 2
+        var y = topPadding
+
+        rows.forEachIndexed { rowIdx, row ->
+            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
+            val totalGap = keyGapX * (row.size - 1)
+            // 第二行 9 键在 26 键模式下左右各缩进半个键宽，贴合手机标准布局
+            val indent = if (layoutMode == LayoutMode.PINYIN_26 && rowIdx == 1) {
+                (usableW - keyGapX * 9) / 20f
+            } else {
+                0f
+            }
+            val rowUsableW = usableW - indent * 2 - totalGap
+            var x = sidePadding + indent
+
+            for (def in row) {
+                val kw = rowUsableW * (def.weight / totalWeight)
+                keyBoxes.add(KeyBox(def, RectF(x, y, x + kw, y + rowHeightPx)))
+                x += kw + keyGapX
+            }
+            y += rowHeightPx + keyGapY
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+        val pressedSet = activePointers.values.toSet()
+
+        for (box in keyBoxes) {
+            val isPressed = pressedSet.contains(box)
+            // 底部圆角阴影
+            val shadowRect = RectF(box.rect.left, box.rect.top + dp(1.5f), box.rect.right, box.rect.bottom + dp(1.5f))
+            canvas.drawRoundRect(shadowRect, cornerRadius, cornerRadius, shadowPaint)
+
+            val fillPaint = when {
+                box.def.isAccent -> accentKeyPaint
+                isPressed -> keyPressedPaint
+                box.def.isFunctional -> funcKeyPaint
+                else -> keyPaint
+            }
+            canvas.drawRoundRect(box.rect, cornerRadius, cornerRadius, fillPaint)
+
+            val paint = if (box.def.isAccent) accentTextPaint else textPaint
+            paint.textSize = when {
+                box.def.label.length >= 4 -> sp(13f)
+                box.def.label.length >= 2 -> sp(15f)
+                else -> sp(20f)
+            }
+            val fm = paint.fontMetrics
+            val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(box.def.label, box.rect.centerX(), cy, paint)
+        }
+
+        // 绘制字母按键放大浮泡预览
+        val pv = previewBox
+        if (pv != null && pv.def.action == KeyAction.CHAR && pv.def.label.length <= 2) {
+            val pw = pv.rect.width() * 1.25f
+            val ph = pv.rect.height() * 1.05f
+            val left = (pv.rect.centerX() - pw / 2f).coerceIn(dp(2f), width - pw - dp(2f))
+            val top = (pv.rect.top - ph - dp(6f)).coerceAtLeast(dp(2f))
+            val popRect = RectF(left, top, left + pw, top + ph)
+            canvas.drawRoundRect(popRect, cornerRadius * 1.2f, cornerRadius * 1.2f, popupPaint)
+            canvas.drawRoundRect(popRect, cornerRadius * 1.2f, cornerRadius * 1.2f, popupStrokePaint)
+            textPaint.textSize = sp(24f)
+            val fm = textPaint.fontMetrics
+            canvas.drawText(
+                pv.def.label,
+                popRect.centerX(),
+                popRect.centerY() - (fm.ascent + fm.descent) / 2f,
+                textPaint
+            )
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val actionMasked = event.actionMasked
+        val idx = event.actionIndex
+        val pointerId = event.getPointerId(idx)
+
+        when (actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // 双指高速连打：前一根手指还没抬起就按下一键时，先立即提交前一根手指的字母避免丢键
+                if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && activePointers.isNotEmpty()) {
+                    val prevEntries = activePointers.entries.toList()
+                    for ((pid, pbox) in prevEntries) {
+                        if (pbox.def.action == KeyAction.CHAR || pbox.def.action == KeyAction.APOSTROPHE) {
+                            triggerKey(pbox.def)
+                            activePointers.remove(pid)
+                        }
+                    }
+                }
+                val box = findKeyAt(event.getX(idx), event.getY(idx))
+                if (box != null) {
+                    activePointers[pointerId] = box
+                    previewBox = box
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (box.def.action == KeyAction.BACKSPACE) {
+                        startBackspaceRepeat()
+                    }
+                    invalidate()
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until event.pointerCount) {
+                    val pid = event.getPointerId(i)
+                    val cur = activePointers[pid] ?: continue
+                    val next = findKeyAt(event.getX(i), event.getY(i))
+                    if (next != null && next != cur) {
+                        if (cur.def.action == KeyAction.BACKSPACE) {
+                            stopBackspaceRepeat()
+                        }
+                        activePointers[pid] = next
+                        previewBox = next
+                        if (next.def.action == KeyAction.BACKSPACE) {
+                            startBackspaceRepeat()
+                        }
+                        invalidate()
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                stopBackspaceRepeat()
+                val box = activePointers.remove(pointerId)
+                if (previewBox == box) {
+                    previewBox = null
+                }
+                if (box != null) {
+                    triggerKey(box.def)
+                }
+                invalidate()
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                stopBackspaceRepeat()
+                activePointers.clear()
+                previewBox = null
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private fun triggerKey(def: KeyDef) {
+        when (def.action) {
+            KeyAction.LAYOUT_123 -> {
+                layoutMode = LayoutMode.SYMBOLS_123
+                rebuildBoxes(width, height)
+                invalidate()
+            }
+            KeyAction.LAYOUT_MORE -> {
+                layoutMode = LayoutMode.SYMBOLS_MORE
+                rebuildBoxes(width, height)
+                invalidate()
+            }
+            KeyAction.LAYOUT_ALPHA -> {
+                layoutMode = LayoutMode.PINYIN_26
+                rebuildBoxes(width, height)
+                invalidate()
+            }
+            KeyAction.SHIFT -> {
+                val now = System.currentTimeMillis()
+                if (shiftOn && !capsLock && now - lastShiftTapTime < 350L) {
+                    capsLock = true
+                } else if (capsLock) {
+                    capsLock = false
+                    shiftOn = false
+                } else {
+                    shiftOn = !shiftOn
+                }
+                lastShiftTapTime = now
+                rebuildBoxes(width, height)
+                invalidate()
+            }
+            else -> {
+                onKeyAction?.invoke(def)
+                if (def.action == KeyAction.CHAR && shiftOn && !capsLock && !chineseMode) {
+                    shiftOn = false
+                    rebuildBoxes(width, height)
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    private fun findKeyAt(x: Float, y: Float): KeyBox? {
+        return keyBoxes.firstOrNull { it.rect.contains(x, y) }
+            ?: keyBoxes.minByOrNull { box ->
+                val dx = (x - box.rect.centerX())
+                val dy = (y - box.rect.centerY())
+                dx * dx + dy * dy
+            }
+    }
+
+    private fun startBackspaceRepeat() {
+        stopBackspaceRepeat()
+        val r = object : Runnable {
+            override fun run() {
+                onKeyAction?.invoke(KeyDef("⌫", KeyAction.BACKSPACE))
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                handler.postDelayed(this, 55L)
+            }
+        }
+        repeatRunnable = r
+        handler.postDelayed(r, 380L)
+    }
+
+    private fun stopBackspaceRepeat() {
+        repeatRunnable?.let { handler.removeCallbacks(it) }
+        repeatRunnable = null
+    }
+
+    private fun dp(v: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
+
+    private fun sp(v: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+}

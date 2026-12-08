@@ -164,6 +164,22 @@ impl PinyinEngine {
         self.user_dict_path = Some(path);
     }
 
+    /// 调整每页候选词数量（例如移动端可设为 30 配合横向滚动候选条）
+    pub fn set_page_size(&mut self, page_size: usize) {
+        self.config.page_size = page_size.clamp(1, self.config.max_candidates);
+        self.page = 0;
+        self.highlighted_in_page = 0;
+    }
+
+    /// 按当前页内索引（0-based）直接选词（支持任意页大小，不受数字键 1..9 限制）
+    pub fn select_candidate_in_page(&mut self, index: usize) -> InputState {
+        if self.raw_input.is_empty() {
+            return self.build_state(None, false);
+        }
+        let committed = self.commit_page_index(index);
+        self.build_state(committed, true)
+    }
+
     pub fn dictionary_mut(&mut self) -> &mut Dictionary {
         &mut self.dict
     }
@@ -1319,5 +1335,16 @@ mod tests {
         // 4. 依然应学习到 "晓璇"
         let next_full = type_str(&mut engine, "xiaoxuan");
         assert_eq!(next_full.candidates[0].text, "晓璇");
+    }
+
+    #[test]
+    fn supports_custom_page_size_and_direct_selection() {
+        let mut engine = new_starter_engine();
+        engine.set_page_size(20);
+        let st = type_str(&mut engine, "xiao");
+        assert!(st.candidates.len() >= 6);
+        let xiao_idx = st.candidates.iter().position(|c| c.text == "晓").unwrap();
+        let committed = engine.select_candidate_in_page(xiao_idx);
+        assert_eq!(committed.committed_text.as_deref(), Some("晓"));
     }
 }

@@ -137,6 +137,33 @@ pub unsafe extern "C" fn xx_engine_state_json(engine: *mut PinyinEngine) -> *mut
     state_to_c_json(&state)
 }
 
+/// 设置每页返回的候选词数量（移动端横向滚动候选栏可调大，如 30）
+///
+/// # Safety
+/// `engine` 必须有效。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_set_page_size(engine: *mut PinyinEngine, page_size: u32) {
+    if !engine.is_null() {
+        (*engine).set_page_size(page_size as usize);
+    }
+}
+
+/// 按当前页内索引（0-based）直接选词并返回状态 JSON（需调用 `xx_string_free` 释放）
+///
+/// # Safety
+/// `engine` 必须有效。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_select_candidate(
+    engine: *mut PinyinEngine,
+    index: u32,
+) -> *mut c_char {
+    if engine.is_null() {
+        return std::ptr::null_mut();
+    }
+    let state = (*engine).select_candidate_in_page(index as usize);
+    state_to_c_json(&state)
+}
+
 /// 释放由本库返回的 C 字符串
 ///
 /// # Safety

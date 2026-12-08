@@ -41,6 +41,12 @@ char* xx_engine_process_key(XxEngine* engine, uint32_t key_kind, uint32_t codepo
 /* 获取当前只读状态 JSON（需用 xx_string_free 释放） */
 char* xx_engine_state_json(XxEngine* engine);
 
+/* 设置每页候选词数量（如移动端横向候选栏可设为 30） */
+void xx_engine_set_page_size(XxEngine* engine, uint32_t page_size);
+
+/* 按当前页内 0-based 索引直接选词，返回 UTF-8 JSON（需用 xx_string_free 释放） */
+char* xx_engine_select_candidate(XxEngine* engine, uint32_t index);
+
 /* 释放由本库分配的 C 字符串 */
 void xx_string_free(char* s);
 
