@@ -51,12 +51,14 @@ class VoiceInputController(
     private enum class SecondaryAction {
         NONE,
         SYSTEM_DIALOG,
+        IME_PICKER,
         IME_SETTINGS
     }
 
     private enum class PrimaryAction {
         FINISH_LISTENING,
-        RETRY
+        RETRY,
+        REQUEST_PERMISSION
     }
 
     private var secondaryAction = SecondaryAction.NONE
@@ -115,6 +117,10 @@ class VoiceInputController(
                     dismiss()
                     VoiceBridgeActivity.launchSystemRecognize(context)
                 }
+                SecondaryAction.IME_PICKER -> {
+                    dismiss()
+                    showInputMethodPicker()
+                }
                 SecondaryAction.IME_SETTINGS -> {
                     dismiss()
                     openInputMethodSettings()
@@ -134,6 +140,10 @@ class VoiceInputController(
                     }
                 }
                 PrimaryAction.RETRY -> startVoiceInput()
+                PrimaryAction.REQUEST_PERMISSION -> {
+                    VoiceBridgeState.scheduleAutoStartVoice()
+                    VoiceBridgeActivity.launchPermissionRequest(context)
+                }
             }
         }
 
@@ -166,8 +176,10 @@ class VoiceInputController(
     }
 
     fun startVoiceInput() {
-        // 1) 麦克风权限检查
+        // 1) 麦克风权限检查：无论系统是否允许服务后台弹窗，都先展示键盘内面板避免“无反应”
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            showPermissionState()
+            VoiceBridgeState.scheduleAutoStartVoice()
             VoiceBridgeActivity.launchPermissionRequest(context)
             return
         }
@@ -178,8 +190,9 @@ class VoiceInputController(
             return
         }
 
-        // 3) 其次尝试系统语音识别 Activity
+        // 3) 其次尝试系统语音识别 Activity（同时展示键盘内操作兜底，防止后台弹窗被系统拦截）
         if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+            showSystemDialogFallbackState()
             VoiceBridgeActivity.launchSystemRecognize(context)
             return
         }
@@ -191,7 +204,7 @@ class VoiceInputController(
             return
         }
 
-        // 5) 没有任何可用系统语音引擎时，给出友好提示
+        // 5) 没有任何可用系统语音引擎时，给出友好提示与输入法切换入口
         showUnavailableState()
     }
 
@@ -238,7 +251,7 @@ class VoiceInputController(
         primaryBtn.text = "说完"
         primaryBtn.isEnabled = true
         primaryBtn.visibility = View.VISIBLE
-        overlayView.visibility = View.VISIBLE
+        showOverlay()
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
@@ -333,6 +346,34 @@ class VoiceInputController(
         }
     }
 
+    private fun showPermissionState() {
+        setMicActiveStyle(false)
+        statusText.text = "需要麦克风权限"
+        previewText.text = "请在弹窗中允许录音；若手机拦截了后台弹窗，请打开桌面「小熊拼音」点“开启麦克风权限”"
+        primaryAction = PrimaryAction.REQUEST_PERMISSION
+        primaryBtn.text = "去授权"
+        primaryBtn.isEnabled = true
+        primaryBtn.visibility = View.VISIBLE
+        secondaryAction = SecondaryAction.IME_PICKER
+        secondaryBtn.text = "切换输入法"
+        secondaryBtn.visibility = View.VISIBLE
+        showOverlay()
+    }
+
+    private fun showSystemDialogFallbackState() {
+        setMicActiveStyle(false)
+        statusText.text = "正在调起系统语音识别..."
+        previewText.text = "若未弹出系统语音窗，可能是手机限制了输入法后台弹窗；也可点“切换输入法”临时切到讯飞/小艺"
+        primaryAction = PrimaryAction.RETRY
+        primaryBtn.text = "重试"
+        primaryBtn.isEnabled = true
+        primaryBtn.visibility = View.VISIBLE
+        secondaryAction = SecondaryAction.IME_PICKER
+        secondaryBtn.text = "切换输入法"
+        secondaryBtn.visibility = View.VISIBLE
+        showOverlay()
+    }
+
     private fun showErrorState(message: String) {
         setMicActiveStyle(false)
         statusText.text = message
@@ -347,21 +388,31 @@ class VoiceInputController(
             secondaryBtn.text = "系统语音"
             secondaryBtn.visibility = View.VISIBLE
         } else {
-            secondaryAction = SecondaryAction.NONE
-            secondaryBtn.visibility = View.GONE
+            secondaryAction = SecondaryAction.IME_PICKER
+            secondaryBtn.text = "切换输入法"
+            secondaryBtn.visibility = View.VISIBLE
         }
-        overlayView.visibility = View.VISIBLE
+        showOverlay()
     }
 
     private fun showUnavailableState() {
         setMicActiveStyle(false)
         statusText.text = "未检测到系统语音识别服务"
-        previewText.text = "当前系统未向第三方输入法开放语音识别服务，可在输入法设置中启用系统语音输入"
+        previewText.text = "当前手机未开放内置语音识别接口；可勾选启用系统/讯飞输入法后点“切换输入法”临时切换"
+        primaryAction = PrimaryAction.RETRY
+        primaryBtn.text = "重试"
+        primaryBtn.isEnabled = true
         primaryBtn.visibility = View.GONE
-        secondaryAction = SecondaryAction.IME_SETTINGS
-        secondaryBtn.text = "输入法设置"
+        secondaryAction = SecondaryAction.IME_PICKER
+        secondaryBtn.text = "切换输入法"
         secondaryBtn.visibility = View.VISIBLE
+        showOverlay()
+    }
+
+    private fun showOverlay() {
         overlayView.visibility = View.VISIBLE
+        overlayView.bringToFront()
+        overlayView.requestLayout()
     }
 
     private fun setMicActiveStyle(active: Boolean) {
@@ -403,6 +454,11 @@ class VoiceInputController(
                     imm.getEnabledInputMethodSubtypeList(imi, true).any { it.mode == "voice" }
             }
             ?.id
+    }
+
+    private fun showInputMethodPicker() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showInputMethodPicker()
     }
 
     private fun openInputMethodSettings() {

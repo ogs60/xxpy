@@ -21,9 +21,6 @@ object VoiceBridgeState {
     @Volatile
     private var pendingCommittedText: String? = null
 
-    @Volatile
-    var pendingBridgeMessage: String? = null
-
     fun scheduleAutoStartVoice(ttlMs: Long = 20_000L) {
         autoStartVoiceUntilMs = System.currentTimeMillis() + ttlMs
     }
@@ -136,22 +133,32 @@ class VoiceBridgeActivity : Activity() {
         private const val REQ_RECORD_AUDIO = 1001
         private const val REQ_RECOGNIZE_SPEECH = 1002
 
-        fun launchPermissionRequest(context: Context) {
-            context.startActivity(
-                Intent(context, VoiceBridgeActivity::class.java).apply {
-                    putExtra(EXTRA_MODE, MODE_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
+        fun launchPermissionRequest(context: Context): Boolean {
+            return try {
+                context.startActivity(
+                    Intent(context, VoiceBridgeActivity::class.java).apply {
+                        putExtra(EXTRA_MODE, MODE_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
 
-        fun launchSystemRecognize(context: Context) {
-            context.startActivity(
-                Intent(context, VoiceBridgeActivity::class.java).apply {
-                    putExtra(EXTRA_MODE, MODE_RECOGNIZE)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
+        fun launchSystemRecognize(context: Context): Boolean {
+            return try {
+                context.startActivity(
+                    Intent(context, VoiceBridgeActivity::class.java).apply {
+                        putExtra(EXTRA_MODE, MODE_RECOGNIZE)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         fun canLaunchSystemRecognize(context: Context): Boolean {

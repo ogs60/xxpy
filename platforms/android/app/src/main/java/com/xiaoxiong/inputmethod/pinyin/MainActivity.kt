@@ -1,12 +1,16 @@
 package com.xiaoxiong.inputmethod.pinyin
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.SpeechRecognizer
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
@@ -16,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * 小熊拼音引导设置页（提供一键启用、切换输入法与内置打字测试框）。
@@ -80,6 +85,9 @@ class MainActivity : Activity() {
             val imm = getSystemService(InputMethodManager::class.java)
             imm?.showInputMethodPicker()
         }
+        val micPermBtn = makeActionButton("3. 开启麦克风权限（用于语音输入）", "#4F46E5") {
+            requestVoicePermission()
+        }
 
         val testLabel = TextView(this).apply {
             text = "打字测试区（启用并切换后点下方输入框体验）："
@@ -107,6 +115,7 @@ class MainActivity : Activity() {
         root.addView(statusView)
         root.addView(enableBtn)
         root.addView(switchBtn)
+        root.addView(micPermBtn)
         root.addView(testLabel)
         root.addView(testBox)
         scroll.addView(root)
@@ -118,20 +127,73 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC_PERM) {
+            refreshStatus()
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                Toast.makeText(this, "麦克风权限已开启，可在下方输入框点话筒测试语音", Toast.LENGTH_SHORT).show()
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                Toast.makeText(this, "请在权限设置中允许麦克风", Toast.LENGTH_LONG).show()
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", packageName, null)
+                        }
+                    )
+                } catch (_: Throwable) {
+                    // 忽略跳转异常
+                }
+            } else {
+                Toast.makeText(this, "未授予麦克风权限", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun requestVoicePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "麦克风权限已授权", Toast.LENGTH_SHORT).show()
+            refreshStatus()
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_PERM)
+    }
+
     private fun refreshStatus() {
         val imm = getSystemService(InputMethodManager::class.java)
         val enabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
         val currentId = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
         val isCurrent = currentId.startsWith("$packageName/")
 
-        statusView.text = when {
-            isCurrent -> "当前状态：已启用，且已设为当前默认输入法 ✓"
-            enabled -> "当前状态：已在系统设置中启用，请点击第 2 步切换使用"
-            else -> "当前状态：尚未启用，请先点击第 1 步在系统设置中勾选「小熊拼音」"
+        val imeLine = when {
+            isCurrent -> "输入法状态：已启用，且已设为当前默认输入法 ✓"
+            enabled -> "输入法状态：已在系统设置中启用，请点击第 2 步切换使用"
+            else -> "输入法状态：尚未启用，请先点击第 1 步在系统设置中勾选「小熊拼音」"
         }
+
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasRecognizer = SpeechRecognizer.isRecognitionAvailable(this)
+        val hasDialog = VoiceBridgeActivity.canLaunchSystemRecognize(this)
+        val voiceEngineLine = when {
+            hasRecognizer -> "系统语音服务：已检测到后台识别服务（SpeechRecognizer）"
+            hasDialog -> "系统语音服务：检测到系统语音弹窗（ACTION_RECOGNIZE_SPEECH）"
+            else -> "系统语音服务：未检测到系统公开语音识别接口"
+        }
+        val micLine = "麦克风权限：${if (micGranted) "已授权 ✓" else "未授权（点第 3 步开启）"}"
+
+        statusView.text = "$imeLine\n$micLine\n$voiceEngineLine"
         statusView.setTextColor(
             Color.parseColor(if (isCurrent) "#047857" else "#1F2937")
         )
+    }
+
+    companion object {
+        private const val REQ_MIC_PERM = 2001
     }
 
     private fun makeActionButton(label: String, colorHex: String, onClick: () -> Unit): Button {
