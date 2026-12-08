@@ -106,10 +106,10 @@ class VoiceInputController(
             gravity = Gravity.CENTER
         }
 
-        val cancelBtn = makeButton("取消", primary = false) {
+        val cancelBtn = makeButton("取消", primary = false) { _ ->
             dismiss()
         }
-        secondaryBtn = makeButton("系统语音", primary = false) {
+        secondaryBtn = makeButton("系统语音", primary = false) { _ ->
             when (secondaryAction) {
                 SecondaryAction.SYSTEM_DIALOG -> {
                     dismiss()
@@ -124,12 +124,12 @@ class VoiceInputController(
         }.apply {
             visibility = View.GONE
         }
-        primaryBtn = makeButton("说完", primary = true) {
+        primaryBtn = makeButton("说完", primary = true) { btn ->
             when (primaryAction) {
                 PrimaryAction.FINISH_LISTENING -> {
                     if (listening) {
                         statusText.text = "正在识别结果..."
-                        primaryBtn.isEnabled = false
+                        btn.isEnabled = false
                         speechRecognizer?.stopListening()
                     }
                 }
@@ -429,7 +429,7 @@ class VoiceInputController(
         else -> "语音识别失败 ($error)"
     }
 
-    private fun makeButton(label: String, primary: Boolean, onClick: () -> Unit): TextView {
+    private fun makeButton(label: String, primary: Boolean, onClick: (TextView) -> Unit): TextView {
         return TextView(context).apply {
             text = label
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -448,7 +448,7 @@ class VoiceInputController(
                 marginStart = dp(6)
                 marginEnd = dp(6)
             }
-            setOnClickListener { onClick() }
+            setOnClickListener { onClick(this) }
         }
     }
 
