@@ -4,7 +4,7 @@
 #include "CandidateWindow.h"
 #include <functional>
 
-struct XxEngine; // Rust 核心句柄（core/include/xiaoxiong.h）
+typedef struct PinyinEngine XxEngine; // 与 core/include/xiaoxiong.h 一致
 
 class CTextService : public ITfTextInputProcessor,
                      public ITfKeyEventSink,
