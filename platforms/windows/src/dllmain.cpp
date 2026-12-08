@@ -105,13 +105,19 @@ static HRESULT RegisterProfile() {
     mgr->Release();
     if (FAILED(hr)) return hr;
 
-    // Declare as a keyboard TIP so Windows offers it in language settings.
+    // Declare as a keyboard TIP with Win10 Immersive/UWP and systray support.
+    static const GUID kCategories[] = {
+        GUID_TFCAT_TIP_KEYBOARD,
+        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    };
     ITfCategoryMgr* catMgr = nullptr;
     hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
                           IID_ITfCategoryMgr, (void**)&catMgr);
     if (SUCCEEDED(hr)) {
-        catMgr->RegisterCategory(CLSID_XiaoXiongIME, GUID_TFCAT_TIP_KEYBOARD,
-                                 CLSID_XiaoXiongIME);
+        for (const GUID& cat : kCategories) {
+            catMgr->RegisterCategory(CLSID_XiaoXiongIME, cat, CLSID_XiaoXiongIME);
+        }
         catMgr->Release();
     }
     return S_OK;
@@ -131,12 +137,18 @@ STDAPI DllUnregisterServer() {
         mgr->UnregisterProfile(CLSID_XiaoXiongIME, kLangId, GUID_XiaoXiongProfile, 0);
         mgr->Release();
     }
+    static const GUID kCategories[] = {
+        GUID_TFCAT_TIP_KEYBOARD,
+        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    };
     ITfCategoryMgr* catMgr = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr,
                                    CLSCTX_INPROC_SERVER,
                                    IID_ITfCategoryMgr, (void**)&catMgr))) {
-        catMgr->UnregisterCategory(CLSID_XiaoXiongIME, GUID_TFCAT_TIP_KEYBOARD,
-                                   CLSID_XiaoXiongIME);
+        for (const GUID& cat : kCategories) {
+            catMgr->UnregisterCategory(CLSID_XiaoXiongIME, cat, CLSID_XiaoXiongIME);
+        }
         catMgr->Release();
     }
     WCHAR clsidStr[64], keyPath[256];

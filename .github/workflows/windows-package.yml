@@ -18,13 +18,54 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Rust core
-        run: cargo build --release --manifest-path core/Cargo.toml
+      - name: Build Rust core (staticlib + static CRT)
+        shell: pwsh
+        run: |
+          Remove-Item -Force core/target/release/xiaoxiong_core.* -ErrorAction SilentlyContinue
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo rustc --release --manifest-path core/Cargo.toml --lib --crate-type staticlib
 
       - name: Build TSF shell
         run: |
           cmake -S platforms/windows -B platforms/windows/build -A x64
           cmake --build platforms/windows/build --config Release
+
+      - name: Verify DLL has no external Rust/VC runtime DLL dependencies
+        shell: pwsh
+        run: |
+          python -c @"
+          import struct, pathlib, sys
+          p = pathlib.Path('platforms/windows/build/Release/XiaoXiongPinyin.dll')
+          data = p.read_bytes()
+          pe_off = struct.unpack_from('<I', data, 0x3C)[0]
+          num_sec = struct.unpack_from('<H', data, pe_off + 6)[0]
+          opt_sz = struct.unpack_from('<H', data, pe_off + 20)[0]
+          sec_off = pe_off + 24 + opt_sz
+          secs = []
+          for i in range(num_sec):
+              s = data[sec_off + i*40 : sec_off + (i+1)*40]
+              vsz, va, rsz, ra = struct.unpack_from('<IIII', s, 8)
+              secs.append((va, max(vsz, rsz), ra))
+          def rva_to_off(rva):
+              for va, vsz, ra in secs:
+                  if va <= rva < va + vsz: return ra + (rva - va)
+              return None
+          dd_off = pe_off + 24 + 112
+          imp_rva, _ = struct.unpack_from('<II', data, dd_off + 8)
+          io = rva_to_off(imp_rva)
+          imports = []
+          while True:
+              _, _, _, name_rva, _ = struct.unpack_from('<IIIII', data, io)
+              if name_rva == 0: break
+              noff = rva_to_off(name_rva)
+              imports.append(data[noff:data.index(b'\x00', noff)].decode('latin1'))
+              io += 20
+          print('DLL size:', len(data), 'Imports:', imports)
+          bad = [x for x in imports if x.lower().startswith(('xiaoxiong_core', 'vcruntime', 'msvcp'))]
+          if bad:
+              print('ERROR: unexpected dynamic dependency:', bad)
+              sys.exit(1)
+          "@
 
       - name: Fetch full dictionary from macOS release
         shell: pwsh
@@ -63,4 +104,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.ZIP }}
-

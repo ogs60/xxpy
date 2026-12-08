@@ -1,10 +1,13 @@
 @echo off
-rem 小熊拼音 Windows 外壳构建（需要 Rust + Visual Studio C++ 工具链 + CMake）
+chcp 65001 >nul
+rem XiaoXiong Pinyin Windows TSF build script (requires Rust + VS C++ + CMake)
 setlocal
 cd /d %~dp0
 
-echo ==^> 1. 构建 Rust 核心静态库 (Release)...
-cargo build --release --manifest-path ..\..\core\Cargo.toml
+echo ==^> 1. 构建 Rust 核心静态库 (Release staticlib + static CRT)...
+del /q ..\..\core\target\release\xiaoxiong_core.* 2>nul
+set RUSTFLAGS=-C target-feature=+crt-static
+cargo rustc --release --manifest-path ..\..\core\Cargo.toml --lib --crate-type staticlib
 if errorlevel 1 goto :fail
 
 echo ==^> 2. CMake 配置 (x64)...

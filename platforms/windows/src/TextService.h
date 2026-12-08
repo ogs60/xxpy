@@ -51,6 +51,8 @@ private:
     bool MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const;
     bool PredictEaten(WPARAM wParam) const;
     bool DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint);
+    void OnCandidateClicked(int index);
+    void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
     void InitEngine();
 
@@ -68,6 +70,7 @@ private:
     DWORD threadMgrSinkCookie_ = TF_INVALID_COOKIE;
 
     ITfComposition* composition_ = nullptr;
+    ITfContext* activeContext_ = nullptr; // 供候选窗鼠标点击时获取当前编辑上下文
     XxEngine* engine_ = nullptr;
     EngineState state_;
     CandidateWindow candWnd_;

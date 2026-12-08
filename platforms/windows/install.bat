@@ -1,5 +1,6 @@
 @echo off
-rem 安装小熊拼音（需要管理员权限：右键以管理员身份运行）
+chcp 65001 >nul
+rem Install XiaoXiong Pinyin TSF IME (Run as Administrator)
 setlocal
 cd /d %~dp0
 
@@ -28,12 +29,12 @@ if exist "full.tsv" copy /y "full.tsv" "%DEST%\full.tsv" >nul
 echo ==^> 注册 TSF 输入法...
 regsvr32 /s "%DEST%\XiaoXiongPinyin.dll"
 if errorlevel 1 (
-    echo 注册失败。
+    echo 注册失败（请确认没有缺失依赖或权限不足）。
     pause
     exit /b 1
 )
 
 echo.
-echo 安装完成。去 设置 - 时间和语言 - 语言和区域 - 中文 - 键盘，
+echo 安装完成。请去 设置 - 时间和语言 - 语言和区域 - 中文 - 键盘，
 echo 添加「小熊拼音」即可使用（Shift 单击切换中英）。
 pause

@@ -2,8 +2,6 @@
 #include <algorithm>
 
 static const WCHAR kClassName[] = L"XiaoXiongPinyin_CandidateWindow";
-static const int kPad = 8;
-static const int kLineH = 26;
 
 bool CandidateWindow::Create(HINSTANCE hInst) {
     WNDCLASSW wc = {};
@@ -19,7 +17,14 @@ bool CandidateWindow::Create(HINSTANCE hInst) {
         0, 0, 10, 10, nullptr, nullptr, hInst, this);
     if (!hwnd_) return false;
 
-    font_ = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HDC hdc = GetDC(hwnd_);
+    int dpiY = hdc ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+    if (hdc) ReleaseDC(hwnd_, hdc);
+    int fontHeight = -MulDiv(13, dpiY, 72);
+    lineH_ = MulDiv(24, dpiY, 96);
+    pad_ = MulDiv(8, dpiY, 96);
+
+    font_ = CreateFontW(fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                         CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
     return true;
@@ -28,6 +33,11 @@ bool CandidateWindow::Create(HINSTANCE hInst) {
 void CandidateWindow::Destroy() {
     if (font_) { DeleteObject(font_); font_ = nullptr; }
     if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
+    onClick_ = nullptr;
+}
+
+void CandidateWindow::SetClickHandler(std::function<void(int)> handler) {
+    onClick_ = std::move(handler);
 }
 
 std::wstring CandidateWindow::BuildLine() const {
@@ -48,6 +58,7 @@ void CandidateWindow::Show(const std::wstring& header,
                            const std::vector<CandidateItem>& items,
                            int highlightedIndex, int page, int totalPages,
                            POINT anchor) {
+    if (!hwnd_) return;
     header_ = header;
     items_ = items;
     highlighted_ = highlightedIndex;
@@ -61,19 +72,29 @@ void CandidateWindow::Show(const std::wstring& header,
         GetTextExtentPoint32W(hdc, s.c_str(), (int)s.size(), &sz);
         return (int)sz.cx;
     };
-    int w = std::max(textW(header_), textW(BuildLine())) + kPad * 2;
+    int w = std::max(textW(header_), textW(BuildLine())) + pad_ * 2;
     SelectObject(hdc, old);
     ReleaseDC(hwnd_, hdc);
 
     width_ = w;
-    height_ = kLineH * 2 + kPad;
+    height_ = lineH_ * 2 + pad_;
 
+    // 使用光标所在的显示器工作区，适配多显示器场景
     RECT work = {};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    HMONITOR hMon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        work = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+
     int x = anchor.x, y = anchor.y;
     if (x + width_ > work.right) x = work.right - width_;
     if (x < work.left) x = work.left;
-    if (y + height_ > work.bottom) y = anchor.y - height_ - 24;
+    if (y + height_ > work.bottom) y = anchor.y - height_ - lineH_;
+    if (y < work.top) y = work.top;
 
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -101,11 +122,12 @@ void CandidateWindow::Paint(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
 
     SetTextColor(hdc, RGB(90, 90, 90));
-    TextOutW(hdc, kPad, 2, header_.c_str(), (int)header_.size());
+    TextOutW(hdc, pad_, 2, header_.c_str(), (int)header_.size());
 
-    // 逐项绘制，高亮项蓝底白字。
-    int x = kPad;
-    int y = 2 + kLineH;
+    // 逐项绘制并记录点击热区，高亮项蓝底白字。
+    itemRects_.clear();
+    int x = pad_;
+    int y = 2 + lineH_;
     for (size_t i = 0; i < items_.size(); ++i) {
         std::wstring seg = std::to_wstring(i + 1) + L"." + items_[i].text;
         if (!items_[i].annotation.empty())
@@ -113,10 +135,11 @@ void CandidateWindow::Paint(HDC hdc) {
         seg += L"  ";
         SIZE sz = {};
         GetTextExtentPoint32W(hdc, seg.c_str(), (int)seg.size(), &sz);
+        RECT hit = { x, y, x + (int)sz.cx, y + lineH_ - 2 };
+        itemRects_.push_back(hit);
         if ((int)i == highlighted_) {
-            RECT hl = { x, y, x + (int)sz.cx, y + kLineH - 2 };
             HBRUSH hb = CreateSolidBrush(RGB(0, 120, 215));
-            FillRect(hdc, &hl, hb);
+            FillRect(hdc, &hit, hb);
             DeleteObject(hb);
             SetTextColor(hdc, RGB(255, 255, 255));
         } else {
@@ -146,6 +169,16 @@ LRESULT CALLBACK CandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         HDC hdc = BeginPaint(hwnd, &ps);
         self->Paint(hdc);
         EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN && self && self->onClick_) {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        for (size_t i = 0; i < self->itemRects_.size(); ++i) {
+            if (PtInRect(&self->itemRects_[i], pt)) {
+                self->onClick_((int)i);
+                break;
+            }
+        }
         return 0;
     }
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;

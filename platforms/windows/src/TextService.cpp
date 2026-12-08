@@ -61,6 +61,7 @@ void CTextService::InitEngine() {
 CTextService::CTextService() { InterlockedIncrement(&g_cRefDll); }
 CTextService::~CTextService() {
     if (composition_) composition_->Release();
+    if (activeContext_) activeContext_->Release();
     if (engine_) xx_engine_free(engine_);
     if (threadMgr_) threadMgr_->Release();
     InterlockedDecrement(&g_cRefDll);
@@ -106,11 +107,22 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
     }
     InitEngine();
     candWnd_.Create(g_hInst);
+    candWnd_.SetClickHandler([this](int idx) { OnCandidateClicked(idx); });
     return S_OK;
 }
 
 STDMETHODIMP CTextService::Deactivate() {
     candWnd_.Destroy();
+    if (composition_) {
+        composition_->Release();
+        composition_ = nullptr;
+    }
+    if (activeContext_) {
+        activeContext_->Release();
+        activeContext_ = nullptr;
+    }
+    if (engine_) xx_engine_reset(engine_);
+    state_ = EngineState{};
     if (threadMgr_) {
         ITfKeystrokeMgr* keyMgr = nullptr;
         if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
@@ -210,28 +222,45 @@ HRESULT CTextService::InsertText(ITfContext* pic, TfEditCookie ec,
 POINT CTextService::AnchorPoint(ITfContext* pic, TfEditCookie ec) {
     POINT pt = { 100, 100 };
     GetCursorPos(&pt);
+
+    // 优先尝试 TSF GetTextExt；若未提供或返回全零则退回线程插入点坐标，最后再退回鼠标坐标。
+    bool gotExt = false;
     ITfRange* range = nullptr;
     if (composition_) {
-        if (FAILED(composition_->GetRange(&range))) return pt;
+        if (FAILED(composition_->GetRange(&range))) range = nullptr;
     } else {
         TF_SELECTION sel = {};
         ULONG fetched = 0;
-        if (FAILED(pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
-            fetched == 0)
-            return pt;
-        range = sel.range;
-    }
-    ITfContextView* view = nullptr;
-    if (SUCCEEDED(pic->GetActiveView(&view)) && view) {
-        RECT rc = {};
-        BOOL clipped = FALSE;
-        if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped))) {
-            pt.x = rc.left;
-            pt.y = rc.bottom + 2;
+        if (SUCCEEDED(pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) &&
+            fetched > 0) {
+            range = sel.range;
         }
-        view->Release();
     }
-    range->Release();
+    if (range) {
+        ITfContextView* view = nullptr;
+        if (SUCCEEDED(pic->GetActiveView(&view)) && view) {
+            RECT rc = {};
+            BOOL clipped = FALSE;
+            if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped)) &&
+                !(rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0)) {
+                pt.x = rc.left;
+                pt.y = rc.bottom + 2;
+                gotExt = true;
+            }
+            view->Release();
+        }
+        range->Release();
+    }
+    if (!gotExt) {
+        GUITHREADINFO gti = {};
+        gti.cbSize = sizeof(gti);
+        if (GetGUIThreadInfo(0, &gti) && gti.hwndCaret) {
+            POINT caretPt = { gti.rcCaret.left, gti.rcCaret.bottom + 2 };
+            if (ClientToScreen(gti.hwndCaret, &caretPt)) {
+                pt = caretPt;
+            }
+        }
+    }
     return pt;
 }
 
@@ -286,6 +315,19 @@ static bool VkToChar(WPARAM wParam, WCHAR& ch) {
     return true;
 }
 
+// 与 core/src/engine.rs try_map_cn_punctuation 严格对齐，避免 OnTestKeyDown 误吃 '/' '-' '@' 等符号
+static bool IsCnMappedPunct(WCHAR ch) {
+    switch (ch) {
+    case L',': case L'.': case L'!': case L'?': case L';': case L':':
+    case L'(': case L')': case L'<': case L'>': case L'[': case L']':
+    case L'\\': case L'^': case L'_': case L'~': case L'$': case L'`':
+    case L'"': case L'\'':
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const {
     codepoint = 0;
     switch (wParam) {
@@ -301,17 +343,12 @@ bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint)
     }
     WCHAR ch = 0;
     if (!VkToChar(wParam, ch)) return false;
-    if (ch >= L'1' && ch <= L'9' && AssocShowing()) {
-        keyKind = XX_KEY_SELECT_ASSOC;
-        codepoint = (uint32_t)(ch - L'1');
-        return true;
-    }
     keyKind = XX_KEY_CHAR;
     codepoint = (uint32_t)ch;
     return true;
 }
 
-// OnTestKeyDown 不能调用引擎（会改状态），按当前状态预测是否吃键。
+// OnTestKeyDown 不能调用引擎（会改状态），按当前状态精准预测是否吃键（必须与核心一致）。
 bool CTextService::PredictEaten(WPARAM wParam) const {
     if (KeyDown(VK_CONTROL) || KeyDown(VK_MENU) ||
         KeyDown(VK_LWIN) || KeyDown(VK_RWIN))
@@ -320,10 +357,12 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
     if (GetKeyState(VK_CAPITAL) & 0x0001) return false; // CapsLock 透传大写
 
     switch (wParam) {
-    case VK_BACK: case VK_SPACE: case VK_RETURN: case VK_ESCAPE:
+    case VK_BACK: case VK_SPACE: case VK_RETURN:
     case VK_PRIOR: case VK_NEXT:
     case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
         return Composing();
+    case VK_ESCAPE:
+        return Composing() || AssocShowing();
     default: break;
     }
     WCHAR ch = 0;
@@ -331,20 +370,43 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
     if (ch >= L'a' && ch <= L'z') return true;
     if (ch >= L'A' && ch <= L'Z') return true;
     if (Composing()) {
-        // 数字选词、- = 翻页、' 分隔、标点上屏 —— 引擎都处理
-        if ((ch >= L'1' && ch <= L'9') || ch == L'-' || ch == L'=' || ch == L'\'')
+        // 数字选词 (1..5)、- = 翻页、' 分词及中文标点
+        if ((ch >= L'1' && ch <= L'5') || ch == L'-' || ch == L'=' || ch == L'\'')
             return true;
-        if (ch < 128 && ispunct((int)ch)) return true;
-        return false;
+        return IsCnMappedPunct(ch);
     }
-    if (AssocShowing() && ch >= L'1' && ch <= L'9') return true;
-    // 非组词态中文标点映射
-    if (ch < 128 && ispunct((int)ch)) return true;
-    return false;
+    // 非组词态不抢占数字 1..9（保证中文后可正常打 2026），仅映射中文标点
+    return IsCnMappedPunct(ch);
+}
+
+void CTextService::DismissAssociations() {
+    if (!state_.associations.empty()) {
+        state_.associations.clear();
+        if (engine_ && !Composing()) {
+            // 通知核心清理上下文与联想缓存（raw_input 为空时 Escape 不吃键、只清上下文）
+            char* json = xx_engine_process_key(engine_, XX_KEY_ESCAPE, 0);
+            if (json) xx_string_free(json);
+        }
+        candWnd_.Hide();
+    }
+}
+
+void CTextService::OnCandidateClicked(int index) {
+    if (index < 0 || !activeContext_) return;
+    if (Composing()) {
+        DispatchKey(activeContext_, XX_KEY_CHAR, (uint32_t)(L'1' + index));
+    } else if (AssocShowing()) {
+        DispatchKey(activeContext_, XX_KEY_SELECT_ASSOC, (uint32_t)index);
+    }
 }
 
 bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint) {
     if (!engine_) return false;
+    if (pic && pic != activeContext_) {
+        if (activeContext_) activeContext_->Release();
+        activeContext_ = pic;
+        activeContext_->AddRef();
+    }
     char* json = xx_engine_process_key(engine_, keyKind, codepoint);
     if (!json) return false;
     EngineState st;
@@ -373,7 +435,21 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOO
         return S_OK;
     }
     shiftTapClean_ = false;
-    if (!PredictEaten(wParam)) return S_OK;
+    if (pic && pic != activeContext_) {
+        if (activeContext_) activeContext_->Release();
+        activeContext_ = pic;
+        activeContext_->AddRef();
+    }
+    if (!PredictEaten(wParam)) {
+        // 非输入法处理的键（如空格、回车、数字、方向键等）按下时，收起上屏后的联想浮窗
+        if (AssocShowing()) DismissAssociations();
+        return S_OK;
+    }
+    if (wParam == VK_ESCAPE && AssocShowing() && !Composing()) {
+        DismissAssociations();
+        *pfEaten = TRUE;
+        return S_OK;
+    }
     uint32_t keyKind = 0, codepoint = 0;
     if (!MapKey(wParam, keyKind, codepoint)) return S_OK;
     *pfEaten = DispatchKey(pic, keyKind, codepoint) ? TRUE : FALSE;
@@ -406,7 +482,10 @@ STDMETHODIMP CTextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) {
 }
 
 STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground) {
-    if (!fForeground) candWnd_.Hide();
+    if (!fForeground) {
+        DismissAssociations();
+        candWnd_.Hide();
+    }
     return S_OK;
 }
 
@@ -414,8 +493,17 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
     if (composition_ == pComposition) {
         composition_->Release();
         composition_ = nullptr;
-        if (engine_) xx_engine_reset(engine_);
+        bool prevMode = state_.chineseMode;
         state_ = EngineState{};
+        state_.chineseMode = prevMode;
+        if (engine_) {
+            xx_engine_reset(engine_);
+            if (char* json = xx_engine_state_json(engine_)) {
+                EngineState synced;
+                if (ParseEngineState(json, synced)) state_ = synced;
+                xx_string_free(json);
+            }
+        }
         candWnd_.Hide();
     }
     return S_OK;
@@ -425,7 +513,14 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
 STDMETHODIMP CTextService::OnInitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
 STDMETHODIMP CTextService::OnUninitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
 STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*) {
-    if (!pdimFocus) candWnd_.Hide();
+    if (!pdimFocus) {
+        DismissAssociations();
+        if (activeContext_) {
+            activeContext_->Release();
+            activeContext_ = nullptr;
+        }
+        candWnd_.Hide();
+    }
     return S_OK;
 }
 STDMETHODIMP CTextService::OnPushContext(ITfContext*) { return S_OK; }
