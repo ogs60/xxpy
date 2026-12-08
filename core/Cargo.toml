@@ -1,0 +1,13 @@
+[package]
+name = "xiaoxiong_core"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight cross-platform Chinese Pinyin IME core engine for XiaoXiong Pinyin"
+
+[lib]
+name = "xiaoxiong_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "xx-cli"
+path = "src/bin/xx_cli.rs"

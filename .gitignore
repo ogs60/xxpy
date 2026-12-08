@@ -1,0 +1,26 @@
+# Rust
+core/target/
+core/dicts/full.tsv
+core/dicts/user_dict.tsv
+**/*.rs.bk
+
+# macOS
+platforms/macos/build/
+*.app/
+.DS_Store
+
+# Android
+platforms/android/.gradle/
+platforms/android/local.properties
+platforms/android/app/build/
+platforms/android/app/src/main/jniLibs/
+
+# Windows
+platforms/windows/build/
+platforms/windows/out/
+*.pdb
+*.ilk
+*.obj
+*.dll
+*.lib
+*.exe

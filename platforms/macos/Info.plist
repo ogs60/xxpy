@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>XiaoXiongPinyin</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.xiaoxiong.inputmethod.pinyin</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>小熊拼音</string>
+    <key>CFBundleDisplayName</key>
+    <string>小熊拼音</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.5</string>
+    <key>CFBundleVersion</key>
+    <string>6</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>LSBackgroundOnly</key>
+    <true/>
+    <key>TISIntendedLanguage</key>
+    <string>zh-Hans</string>
+    <key>InputMethodConnectionName</key>
+    <string>com.xiaoxiong.inputmethod.pinyin_Connection</string>
+    <key>InputMethodServerControllerClass</key>
+    <string>XiaoXiongInputController</string>
+    <key>tsInputMethodIconFileKey</key>
+    <string>XiaoXiong.pdf</string>
+    <key>tsInputMethodCharacterRepertoireKey</key>
+    <array>
+        <string>Hans</string>
+    </array>
+</dict>
+</plist>

@@ -1,0 +1,9 @@
+//! 小熊拼音共享核心引擎 (`xiaoxiong_core`)
+
+pub mod dict;
+pub mod engine;
+pub mod ffi;
+pub mod pinyin;
+
+pub use dict::{AssocEntry, DictEntry, Dictionary};
+pub use engine::{Candidate, EngineConfig, InputState, KeyEvent, PinyinEngine};

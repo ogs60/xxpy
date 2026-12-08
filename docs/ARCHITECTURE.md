@@ -1,0 +1,67 @@
+# 小熊拼音跨平台技术架构 (Architecture)
+
+## 1. 为什么采用「Rust 内核 + 原生外壳」
+
+Windows 10、macOS 和 Android 的系统输入法机制完全不同，不存在跨三端通用的 UI 或系统输入法钩子框架：
+
+| 平台 | 系统输入法框架 | 外壳语言 | 核心交互方式 | 关键注意点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **macOS** | InputMethodKit (`IMKInputController`) | Swift / AppKit | `.app` Bundle 驻留 `~/Library/Input Methods` | 候选窗必须使用不抢焦点的 `NSPanel` (`nonactivatingPanel`) |
+| **Android** | `InputMethodService` | Kotlin | JNI 调用 `.so` (`aarch64`/`armv7`/`x86_64`) | 需自绘软键盘并处理多指触摸防误触、键盘高度与光标兼容 |
+| **Windows 10** | TSF (Text Services Framework) | C++ / Win32 | In-process COM DLL 注入宿主进程 + IPC UI | 宿主含 UWP 沙箱，DLL 需极简防崩溃，候选窗由独立进程绘制 |
+
+因此，将**拼音解析、词库检索、组词算法、用户词频、状态机**全部下沉到 Rust `core`，通过标准 C-ABI (`core/include/xiaoxiong.h`) 对外暴露，是维护成本最低、安全性最高的方案。
+
+---
+
+## 2. Rust 核心引擎 (`core`) 设计
+
+### 2.1 模块职责
+
+- **`pinyin.rs`（音节切分器）**：
+  - 维护标准普通话 ~410 个合法全拼无调音节表。
+  - 提供输入串切分图（DAG / 动态规划切分）：支持完整音节匹配、尾音节前缀匹配（如输入 `pin y` 中的 `y`），以及简拼首字母匹配（如 `zg` -> `zhong guo`、`xxy` -> `xiao xiong yin`）。
+  - 支持手动分词符 `'`（如 `xi'an` 强制切分为 `xi` + `an`）。
+- **`dict.rs`（词库与用户学习）**：
+  - 启动时解析轻量 TSV 词表（格式：`词条<TAB>空格分隔拼音<TAB>词频`），支持嵌入式默认词库 + 外部文件扩展加载。
+  - 后续演进：使用 `FST` / 二进制 Trie + 内存映射 (`mmap`) 支撑 10 万+ 词条毫秒级检索；用户自造词与调频存入本地 SQLite，并支持增量同步导出。
+- **`engine.rs`（组词与输入法状态机）**：
+  - **整句组词（Viterbi / DP）**：对切分得到的音节 DAG 查找所有匹配的词条，基于词频得分（Log-probability / 加权评分）选出最佳整句组合作为首选候选，同时保留首音节多字词和单字候选。
+  - **状态管理**：维护原始输入串 (`raw_input`)、当前页候选列表、页码、光标选中态、中/英模式，以及上屏后的词频自学习（用户选词后自动提升该词权重）。
+- **`ffi.rs`（C-ABI 接口层）**：
+  - 导出 `xx_engine_new`、`xx_engine_free`、`xx_process_key`、`xx_reset`、`xx_state_json`、`xx_free_string` 等稳定 C 函数。
+  - 统一使用 UTF-8 JSON 交换状态快照，前期避免各端维护复杂 C 结构体内存布局；性能敏感场景也可按需补充零拷贝 C getter。
+
+---
+
+## 3. 各端接入方案
+
+### 3.1 macOS (`platforms/macos`)
+1. 将 `core` 编译为静态库 `libxiaoxiong_core.a`（支持 Universal Binary: `x86_64` + `arm64`）。
+2. Swift 工程通过 `Bridging-Header.h` 引入 `core/include/xiaoxiong.h`。
+3. `XiaoXiongInputController` 继承 `IMKInputController`：
+   - 重写 `handle(_ event: NSEvent!, client sender: Any!) -> Bool`。
+   - 将按键转为按键码发给 `xx_process_key`。
+   - 根据 `xx_state_json` 返回的 `preedit` 更新客户端内联预编辑文本 (`setMarkedText`)，若有 `committed_text` 则调用 `insertText` 上屏，并刷新悬浮 `CandidateWindow`。
+
+### 3.2 Android (`platforms/android`)
+1. 使用 `cargo-ndk` 将 `core` 编译为 `libxiaoxiong_core.so` 放入 `app/src/main/jniLibs/<abi>/`。
+2. 编写一个极薄的 C/C++ JNI 胶水文件（约 60 行），将 `xx_engine_*` 映射到 Kotlin `external fun`。
+3. `XiaoXiongIMEService : InputMethodService`：
+   - 渲染候选词条栏（RecyclerView / HorizontalScrollView）与 26 键 / 9 宫格键盘视图。
+   - 通过 `currentInputConnection.setComposingText` / `commitText` 同步输入状态。
+
+### 3.3 Windows 10 (`platforms/windows`)
+1. **TSF COM DLL（轻量宿主注入层）**：
+   - 仅负责实现 `ITfTextInputProcessorEx`、`ITfKeyEventSink` 与文本编辑会话 `ITfEditSession`。
+   - **关键设计**：不在 TSF DLL 内直接渲染复杂 UI，而是通过 Named Pipe / 共享内存与后台独立 UI 进程通信（避免 UWP 沙箱权限问题及宿主崩溃风险）。
+2. **独立服务/UI 进程**：
+   - 持有 `xiaoxiong_core.dll` 实例，接收来自 TSF DLL 的按键事件并返回预编辑串、上屏文本；同时使用 DirectWrite / Win32 Layered Window 渲染高 DPI 候选窗。
+
+---
+
+## 4. 下一步演进重点
+
+1. **词库升级**：编写 Python/Rust 脚本转换开源现代词库（如 `rime-ice` 雾凇拼音开放词表）为二进制紧凑格式，提升整句命中率。
+2. **双拼与模糊音**：在 `pinyin.rs` 前置一层音节映射表，即可零侵入支持小鹤双拼、自然码、微软双拼以及 `z/zh`、`n/l` 等模糊音。
+3. **跨端词库同步**：基于用户词频增量日志（Append-only JSONL / CRDT），通过 WebDAV 或云存储实现 Win10 / macOS / Android 三端自造词同步。

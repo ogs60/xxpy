@@ -1,0 +1,241 @@
+//! C-ABI 导出接口，供 macOS (Swift)、Android (JNI) 与 Windows 10 (TSF C++) 统一调用
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+
+use crate::engine::{InputState, KeyEvent, PinyinEngine};
+
+/// 与 `core/include/xiaoxiong.h` 对齐的按键类型常量
+pub const XX_KEY_CHAR: u32 = 1;
+pub const XX_KEY_BACKSPACE: u32 = 2;
+pub const XX_KEY_SPACE: u32 = 3;
+pub const XX_KEY_ENTER: u32 = 4;
+pub const XX_KEY_ESCAPE: u32 = 5;
+pub const XX_KEY_PAGE_UP: u32 = 6;
+pub const XX_KEY_PAGE_DOWN: u32 = 7;
+pub const XX_KEY_SELECT_PREV: u32 = 8;
+pub const XX_KEY_SELECT_NEXT: u32 = 9;
+pub const XX_KEY_TOGGLE_ENGLISH: u32 = 10;
+pub const XX_KEY_SELECT_ASSOC: u32 = 11;
+
+/// 创建输入法引擎实例，调用方需使用 `xx_engine_free` 释放
+#[no_mangle]
+pub extern "C" fn xx_engine_new() -> *mut PinyinEngine {
+    Box::into_raw(Box::new(PinyinEngine::new()))
+}
+
+/// 销毁输入法引擎实例
+///
+/// # Safety
+/// `engine` 必须是由 `xx_engine_new` 返回的有效指针或 null。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_free(engine: *mut PinyinEngine) {
+    if !engine.is_null() {
+        drop(Box::from_raw(engine));
+    }
+}
+
+/// 从外部 TSV 文件追加加载词库，返回加载词条数（失败返回 -1）
+///
+/// # Safety
+/// `engine` 必须有效，`path` 必须是以 `\0` 结尾的合法 UTF-8 字符串。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_load_dict(
+    engine: *mut PinyinEngine,
+    path: *const c_char,
+) -> i32 {
+    if engine.is_null() || path.is_null() {
+        return -1;
+    }
+    let engine = &mut *engine;
+    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
+        return -1;
+    };
+    match engine.dictionary_mut().load_tsv_file(path_str) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    }
+}
+
+/// 设置并加载持久化用户历史词库文件路径，成功返回 0，失败返回 -1
+///
+/// # Safety
+/// `engine` 必须有效，`path` 必须是以 `\0` 结尾的合法 UTF-8 字符串。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_set_user_dict(
+    engine: *mut PinyinEngine,
+    path: *const c_char,
+) -> i32 {
+    if engine.is_null() || path.is_null() {
+        return -1;
+    }
+    let engine = &mut *engine;
+    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
+        return -1;
+    };
+    engine.set_user_dict_path(std::path::PathBuf::from(path_str));
+    0
+}
+
+/// 重置当前未上屏输入状态
+///
+/// # Safety
+/// `engine` 必须有效或 null。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_reset(engine: *mut PinyinEngine) {
+    if !engine.is_null() {
+        (*engine).reset();
+    }
+}
+
+/// 处理按键事件，返回 UTF-8 JSON 字符串（需调用 `xx_string_free` 释放）
+///
+/// # Safety
+/// `engine` 必须有效。当 `key_kind == XX_KEY_CHAR` 时，`codepoint` 为 Unicode 标量值。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_process_key(
+    engine: *mut PinyinEngine,
+    key_kind: u32,
+    codepoint: u32,
+) -> *mut c_char {
+    if engine.is_null() {
+        return std::ptr::null_mut();
+    }
+    let engine = &mut *engine;
+    let event = match key_kind {
+        XX_KEY_CHAR => match char::from_u32(codepoint) {
+            Some(ch) => KeyEvent::Char(ch),
+            None => return state_to_c_json(&engine.state()),
+        },
+        XX_KEY_BACKSPACE => KeyEvent::Backspace,
+        XX_KEY_SPACE => KeyEvent::Space,
+        XX_KEY_ENTER => KeyEvent::Enter,
+        XX_KEY_ESCAPE => KeyEvent::Escape,
+        XX_KEY_PAGE_UP => KeyEvent::PageUp,
+        XX_KEY_PAGE_DOWN => KeyEvent::PageDown,
+        XX_KEY_SELECT_PREV => KeyEvent::SelectPrev,
+        XX_KEY_SELECT_NEXT => KeyEvent::SelectNext,
+        XX_KEY_TOGGLE_ENGLISH => KeyEvent::ToggleEnglish,
+        XX_KEY_SELECT_ASSOC => KeyEvent::SelectAssociation(codepoint as usize),
+        _ => return state_to_c_json(&engine.state()),
+    };
+
+    let state = engine.process_key(event);
+    state_to_c_json(&state)
+}
+
+/// 获取当前只读状态 JSON（需调用 `xx_string_free` 释放）
+///
+/// # Safety
+/// `engine` 必须有效。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_state_json(engine: *mut PinyinEngine) -> *mut c_char {
+    if engine.is_null() {
+        return std::ptr::null_mut();
+    }
+    let state = (*engine).state();
+    state_to_c_json(&state)
+}
+
+/// 释放由本库返回的 C 字符串
+///
+/// # Safety
+/// `s` 必须是由本库分配返回的字符串指针或 null。
+#[no_mangle]
+pub unsafe extern "C" fn xx_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+fn state_to_c_json(state: &InputState) -> *mut c_char {
+    let json = serialize_state_json(state);
+    CString::new(json)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+pub fn serialize_state_json(state: &InputState) -> String {
+    let mut out = String::with_capacity(256);
+    out.push('{');
+    out.push_str(&format!("\"chinese_mode\":{},", state.chinese_mode));
+    out.push_str(&format!("\"handled\":{},", state.handled));
+    out.push_str("\"raw_input\":");
+    push_json_str(&mut out, &state.raw_input);
+    out.push_str(",\"preedit\":");
+    push_json_str(&mut out, &state.preedit);
+    out.push_str(&format!(",\"highlighted_index\":{},", state.highlighted_index));
+    out.push_str(&format!("\"page\":{},", state.page));
+    out.push_str(&format!("\"total_pages\":{},", state.total_pages));
+    out.push_str(&format!("\"total_candidates\":{},", state.total_candidates));
+    out.push_str("\"committed_text\":");
+    match &state.committed_text {
+        Some(t) => push_json_str(&mut out, t),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"candidates\":[");
+    push_candidate_array(&mut out, &state.candidates);
+    out.push_str("],\"associations\":[");
+    push_candidate_array(&mut out, &state.associations);
+    out.push_str("]}");
+    out
+}
+
+fn push_candidate_array(out: &mut String, items: &[crate::engine::Candidate]) {
+    for (idx, c) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"text\":");
+        push_json_str(out, &c.text);
+        out.push_str(",\"pinyin\":");
+        push_json_str(out, &c.pinyin);
+        out.push_str(",\"annotation\":");
+        push_json_str(out, &c.annotation);
+        out.push('}');
+    }
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_roundtrip_works() {
+        unsafe {
+            let engine = xx_engine_new();
+            assert!(!engine.is_null());
+
+            for ch in "nihao".chars() {
+                let ptr = xx_engine_process_key(engine, XX_KEY_CHAR, ch as u32);
+                assert!(!ptr.is_null());
+                xx_string_free(ptr);
+            }
+
+            let commit_ptr = xx_engine_process_key(engine, XX_KEY_SPACE, 0);
+            let json = CStr::from_ptr(commit_ptr).to_str().unwrap().to_string();
+            xx_string_free(commit_ptr);
+            assert!(json.contains("\"committed_text\":\"你好\""));
+
+            xx_engine_free(engine);
+        }
+    }
+}
