@@ -52,6 +52,17 @@ pub fn is_valid_syllable(s: &str) -> bool {
     VALID_SYLLABLES.binary_search(&s).is_ok()
 }
 
+/// 将输入拼写中的 `nue`/`lue`（及 `ü` 变体）归一化为词库统一键 `nve`/`lve`/`nv`/`lv`
+pub fn canonicalize_syllable(syl: &str) -> &str {
+    match syl {
+        "nue" | "nüe" => "nve",
+        "lue" | "lüe" => "lve",
+        "nü" => "nv",
+        "lü" => "lv",
+        _ => syl,
+    }
+}
+
 /// 判断字符串是否为某合法音节的真前缀（或本身就是合法音节）
 pub fn is_syllable_prefix(s: &str) -> bool {
     if s.is_empty() || s.len() > 6 {

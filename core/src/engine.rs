@@ -899,6 +899,8 @@ impl PinyinEngine {
                 merged.extend(self.dict.lookup_exact(&full_key));
             }
             merged.sort_by(|a, b| b.freq.cmp(&a.freq));
+            let mut seen_words = HashSet::new();
+            merged.retain(|e| seen_words.insert(e.word.clone()));
             return merged;
         }
 
@@ -972,6 +974,15 @@ impl PinyinEngine {
         let mut out = Vec::new();
         for assoc in &self.active_associations {
             let full_no_space: String = assoc.pinyin.chars().filter(|&c| c != ' ').collect();
+            let full_u_no_space: String = assoc
+                .pinyin
+                .split(' ')
+                .map(|syl| match syl {
+                    "nve" => "nue",
+                    "lve" => "lue",
+                    _ => syl,
+                })
+                .collect();
             let initials: String = assoc
                 .pinyin
                 .split(' ')
@@ -979,6 +990,7 @@ impl PinyinEngine {
                 .collect();
 
             let matched = full_no_space.starts_with(letters)
+                || full_u_no_space.starts_with(letters)
                 || (letters.len() >= 2 && initials.starts_with(letters));
             if matched {
                 out.push(Candidate {
@@ -1346,5 +1358,42 @@ mod tests {
         let xiao_idx = st.candidates.iter().position(|c| c.text == "晓").unwrap();
         let committed = engine.select_candidate_in_page(xiao_idx);
         assert_eq!(committed.committed_text.as_deref(), Some("晓"));
+    }
+
+    #[test]
+    fn supports_nue_and_lue_aliases_for_nve_and_lve() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "虐\tnve\t30741\n疟\tnve\t1012\n自虐\tzi nve\t15440\n\
+             略\tlve\t301716\n策略\tce lve\t500386\n\
+             怒\tnu\t50000\n饿\te\t40000\n自\tzi\t80000\n策\tce\t80000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        let st_nue = type_str(&mut engine, "nue");
+        assert_eq!(st_nue.preedit, "nue");
+        assert_eq!(st_nue.candidates[0].text, "虐");
+        assert!(st_nue.candidates.iter().any(|c| c.text == "疟"));
+
+        engine.reset();
+        let st_nve = type_str(&mut engine, "nve");
+        assert_eq!(st_nve.preedit, "nve");
+        assert_eq!(st_nve.candidates[0].text, "虐");
+
+        engine.reset();
+        let st_zinue = type_str(&mut engine, "zinue");
+        assert_eq!(st_zinue.preedit, "zi'nue");
+        assert_eq!(st_zinue.candidates[0].text, "自虐");
+
+        engine.reset();
+        let st_celue = type_str(&mut engine, "celue");
+        assert_eq!(st_celue.preedit, "ce'lue");
+        assert_eq!(st_celue.candidates[0].text, "策略");
+
+        // 显式分隔符 nu'e 仍可切分为 nu + e
+        engine.reset();
+        let st_split = type_str(&mut engine, "nu'e");
+        assert_eq!(st_split.preedit, "nu'e");
+        assert_eq!(st_split.candidates[0].text, "怒饿");
     }
 }

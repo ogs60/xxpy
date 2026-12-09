@@ -1,10 +1,11 @@
 //! 词库存储、检索与用户词频自学习模块
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::pinyin::syllable_initial_char;
+use crate::pinyin::{canonicalize_syllable, syllable_initial_char};
 
 /// 默认内置基础词库
 const STARTER_DICT_TSV: &str = include_str!("../dicts/starter.tsv");
@@ -92,7 +93,11 @@ impl Dictionary {
 
     /// 插入或更新单个词条（如果词条与拼音已存在则更新为更高词频）
     pub fn insert_entry(&mut self, word: String, pinyin: String, freq: u32) {
-        self.push_entry_raw(word, pinyin, freq);
+        let normalized = normalize_pinyin_key(&pinyin);
+        if normalized.is_empty() {
+            return;
+        }
+        self.push_entry_raw(word, normalized, freq);
         self.sort_buckets();
     }
 
@@ -310,7 +315,11 @@ impl Dictionary {
 
     /// 精准查询完整拼音串（优先返回用户历史记录，再去重追加静态词库）
     pub fn lookup_exact(&self, pinyin_key: &str) -> Vec<DictEntry> {
-        merge_buckets(self.user_exact.get(pinyin_key), self.exact_map.get(pinyin_key))
+        let key = canonicalize_lookup_key(pinyin_key);
+        merge_buckets(
+            self.user_exact.get(key.as_ref()),
+            self.exact_map.get(key.as_ref()),
+        )
     }
 
     /// 查询声母简拼（优先返回用户历史记录，再去重追加静态词库）
@@ -378,10 +387,25 @@ fn merge_buckets(
 }
 
 fn normalize_pinyin_key(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(|s| s.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(raw.len());
+    for (i, part) in raw.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let lower = part.to_ascii_lowercase();
+        out.push_str(canonicalize_syllable(&lower));
+    }
+    out
+}
+
+fn canonicalize_lookup_key(key: &str) -> Cow<'_, str> {
+    if key.bytes().all(|b| b.is_ascii_lowercase() || b == b' ')
+        && !key.contains("nue")
+        && !key.contains("lue")
+    {
+        return Cow::Borrowed(key);
+    }
+    Cow::Owned(normalize_pinyin_key(key))
 }
 
 #[cfg(test)]
@@ -406,5 +430,17 @@ mod tests {
         dict.boost_word("洗按", "xi an", 30000);
         let res = dict.lookup_exact("xi an");
         assert_eq!(res[0].word, "洗按");
+    }
+
+    #[test]
+    fn normalizes_nue_and_lue_with_nve_and_lve() {
+        let mut dict = Dictionary::default();
+        dict.load_tsv_str("虐\tnve\t30741\n自虐\tzi nve\t15440\n略\tlve\t301716\n策略\tce lve\t500386\n");
+
+        assert_eq!(dict.lookup_exact("nue").first().map(|e| e.word.as_str()), Some("虐"));
+        assert_eq!(dict.lookup_exact("nve").first().map(|e| e.word.as_str()), Some("虐"));
+        assert_eq!(dict.lookup_exact("zi nue").first().map(|e| e.word.as_str()), Some("自虐"));
+        assert_eq!(dict.lookup_exact("lue").first().map(|e| e.word.as_str()), Some("略"));
+        assert_eq!(dict.lookup_exact("ce lue").first().map(|e| e.word.as_str()), Some("策略"));
     }
 }
