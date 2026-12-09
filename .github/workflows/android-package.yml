@@ -92,6 +92,8 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           READOBJ="${SDK_ROOT}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readobj"
           APK_PATH="platforms/android/app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "${APKSIGNER}" verify --print-certs "${APK_PATH}"
           unzip -l "${APK_PATH}" assets/full.tsv
           rm -rf /tmp/apk-verify
           unzip -q "${APK_PATH}" "lib/*" -d /tmp/apk-verify
