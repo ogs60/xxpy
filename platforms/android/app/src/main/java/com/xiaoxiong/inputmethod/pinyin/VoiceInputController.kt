@@ -1,6 +1,7 @@
 package com.xiaoxiong.inputmethod.pinyin
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,8 +9,11 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.TypedValue
@@ -44,9 +48,15 @@ class VoiceInputController(
     private val secondaryBtn: TextView
     private val primaryBtn: TextView
 
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var readyTimeoutRunnable: Runnable? = null
+    private var serviceCandidates: List<ComponentName?> = emptyList()
+    private var candidateIndex = 0
     private var sessionId = 0L
     private var listening = false
+    private var readyReceived = false
 
     private enum class SecondaryAction {
         NONE,
@@ -184,8 +194,13 @@ class VoiceInputController(
             return
         }
 
-        // 2) 优先用 SpeechRecognizer 在键盘面板内直接识别
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+        // 2) 优先用 SpeechRecognizer 在键盘面板内直接识别（按默认 -> 其余已安装服务依次探测）
+        serviceCandidates = buildRecognizerCandidates()
+        candidateIndex = 0
+        if (serviceCandidates.isNotEmpty() || SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            if (serviceCandidates.isEmpty()) {
+                serviceCandidates = listOf(null)
+            }
             startInlineSpeechRecognizer()
             return
         }
@@ -211,7 +226,9 @@ class VoiceInputController(
     fun dismiss() {
         sessionId++
         listening = false
-        cancelRecognizer()
+        readyReceived = false
+        clearReadyTimeout()
+        destroyRecognizer()
         overlayView.visibility = View.GONE
         micCircle.scaleX = 1f
         micCircle.scaleY = 1f
@@ -219,32 +236,33 @@ class VoiceInputController(
 
     fun destroy() {
         dismiss()
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Throwable) {
-            // 忽略销毁异常
-        }
-        speechRecognizer = null
     }
 
     private fun startInlineSpeechRecognizer() {
         val currentSession = ++sessionId
-        cancelRecognizer()
+        clearReadyTimeout()
+        destroyRecognizer()
 
-        val recognizer = ensureRecognizer()
+        val targetComponent = serviceCandidates.getOrNull(candidateIndex)
+        val serviceLabel = targetComponent?.packageName ?: resolveDefaultRecognizerPackage() ?: "系统默认"
+
+        val recognizer = createFreshRecognizer(targetComponent)
         if (recognizer == null) {
+            if (tryNextRecognizerCandidate()) return
             if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
+                showSystemDialogFallbackState()
                 VoiceBridgeActivity.launchSystemRecognize(context)
             } else {
-                showErrorState("语音识别初始化失败")
+                showErrorState("语音识别初始化失败（$serviceLabel）")
             }
             return
         }
 
         listening = true
+        readyReceived = false
         setMicActiveStyle(true)
         statusText.text = "正在启动麦克风..."
-        previewText.text = "请用中文说出你想输入的内容"
+        previewText.text = "正在连接语音服务：$serviceLabel"
         secondaryAction = SecondaryAction.NONE
         secondaryBtn.visibility = View.GONE
         primaryAction = PrimaryAction.FINISH_LISTENING
@@ -253,14 +271,29 @@ class VoiceInputController(
         primaryBtn.visibility = View.VISIBLE
         showOverlay()
 
+        val timeoutTask = Runnable {
+            if (currentSession != sessionId || readyReceived) return@Runnable
+            listening = false
+            destroyRecognizer()
+            if (tryNextRecognizerCandidate()) return@Runnable
+            showErrorState("语音服务启动超时（$serviceLabel 未响应）")
+        }
+        readyTimeoutRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, READY_TIMEOUT_MS)
+
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (currentSession != sessionId) return
+                readyReceived = true
+                clearReadyTimeout()
                 statusText.text = "正在聆听，请说话..."
+                previewText.text = "请用中文说出你想输入的内容"
             }
 
             override fun onBeginningOfSpeech() {
                 if (currentSession != sessionId) return
+                readyReceived = true
+                clearReadyTimeout()
                 statusText.text = "正在识别..."
             }
 
@@ -276,6 +309,7 @@ class VoiceInputController(
 
             override fun onEndOfSpeech() {
                 if (currentSession != sessionId) return
+                clearReadyTimeout()
                 listening = false
                 micCircle.scaleX = 1f
                 micCircle.scaleY = 1f
@@ -285,14 +319,17 @@ class VoiceInputController(
 
             override fun onError(error: Int) {
                 if (currentSession != sessionId) return
+                clearReadyTimeout()
                 listening = false
                 micCircle.scaleX = 1f
                 micCircle.scaleY = 1f
-                showErrorState(mapErrorMessage(error))
+                if (!readyReceived && tryNextRecognizerCandidate()) return
+                showErrorState("${mapErrorMessage(error)}（$serviceLabel）")
             }
 
             override fun onResults(results: Bundle?) {
                 if (currentSession != sessionId) return
+                clearReadyTimeout()
                 listening = false
                 micCircle.scaleX = 1f
                 micCircle.scaleY = 1f
@@ -311,6 +348,8 @@ class VoiceInputController(
 
             override fun onPartialResults(partialResults: Bundle?) {
                 if (currentSession != sessionId) return
+                readyReceived = true
+                clearReadyTimeout()
                 val partial = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -336,14 +375,31 @@ class VoiceInputController(
         try {
             recognizer.startListening(intent)
         } catch (_: Throwable) {
+            clearReadyTimeout()
             listening = false
+            destroyRecognizer()
+            if (tryNextRecognizerCandidate()) return
             if (VoiceBridgeActivity.canLaunchSystemRecognize(context)) {
-                dismiss()
+                showSystemDialogFallbackState()
                 VoiceBridgeActivity.launchSystemRecognize(context)
             } else {
-                showErrorState("无法启动语音识别服务")
+                showErrorState("无法启动语音识别服务（$serviceLabel）")
             }
         }
+    }
+
+    private fun tryNextRecognizerCandidate(): Boolean {
+        if (candidateIndex + 1 < serviceCandidates.size) {
+            candidateIndex++
+            startInlineSpeechRecognizer()
+            return true
+        }
+        return false
+    }
+
+    private fun clearReadyTimeout() {
+        readyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        readyTimeoutRunnable = null
     }
 
     private fun showPermissionState() {
@@ -426,23 +482,63 @@ class VoiceInputController(
         }
     }
 
-    private fun ensureRecognizer(): SpeechRecognizer? {
-        if (speechRecognizer == null) {
-            speechRecognizer = try {
-                SpeechRecognizer.createSpeechRecognizer(context)
-            } catch (_: Throwable) {
-                null
+    private fun createFreshRecognizer(component: ComponentName?): SpeechRecognizer? {
+        speechRecognizer = try {
+            if (component != null) {
+                SpeechRecognizer.createSpeechRecognizer(appContext, component)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(appContext)
             }
+        } catch (_: Throwable) {
+            null
         }
         return speechRecognizer
     }
 
-    private fun cancelRecognizer() {
+    private fun destroyRecognizer() {
         try {
             speechRecognizer?.cancel()
         } catch (_: Throwable) {
             // 忽略取消异常
         }
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Throwable) {
+            // 忽略销毁异常
+        }
+        speechRecognizer = null
+    }
+
+    private fun buildRecognizerCandidates(): List<ComponentName?> {
+        val result = mutableListOf<ComponentName?>()
+        if (SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            result.add(null)
+        }
+        val defaultPkg = resolveDefaultRecognizerPackage()
+        val services = appContext.packageManager
+            .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+        for (ri in services) {
+            val si = ri.serviceInfo ?: continue
+            if (!si.exported) continue
+            val comp = ComponentName(si.packageName, si.name)
+            if (si.packageName != defaultPkg || result.isEmpty()) {
+                if (result.none { it == comp }) {
+                    result.add(comp)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolveDefaultRecognizerPackage(): String? {
+        val raw = runCatching {
+            Settings.Secure.getString(appContext.contentResolver, "voice_recognition_service")
+        }.getOrNull().orEmpty()
+        return raw.substringBefore('/').ifBlank { null }
+    }
+
+    companion object {
+        private const val READY_TIMEOUT_MS = 3_500L
     }
 
     private fun findEnabledVoiceImeId(): String? {

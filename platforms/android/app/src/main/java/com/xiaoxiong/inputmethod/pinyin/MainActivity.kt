@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognitionService
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.TypedValue
 import android.view.Gravity
@@ -179,14 +181,30 @@ class MainActivity : Activity() {
         val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val hasRecognizer = SpeechRecognizer.isRecognitionAvailable(this)
         val hasDialog = VoiceBridgeActivity.canLaunchSystemRecognize(this)
+        val services = packageManager
+            .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .mapNotNull { it.serviceInfo?.let { si -> "${si.packageName}(exported=${si.exported})" } }
+            .distinct()
+        val dialogHandlers = packageManager
+            .queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .distinct()
+        val defaultSvc = runCatching {
+            Settings.Secure.getString(contentResolver, "voice_recognition_service")
+        }.getOrNull().orEmpty().ifBlank { "未设置" }
         val voiceEngineLine = when {
             hasRecognizer -> "系统语音服务：已检测到后台识别服务（SpeechRecognizer）"
             hasDialog -> "系统语音服务：检测到系统语音弹窗（ACTION_RECOGNIZE_SPEECH）"
             else -> "系统语音服务：未检测到系统公开语音识别接口"
         }
+        val detailLine = buildString {
+            append("默认识别服务：").append(defaultSvc)
+            append("\n后台引擎：").append(if (services.isEmpty()) "无" else services.joinToString(", "))
+            append("\n弹窗引擎：").append(if (dialogHandlers.isEmpty()) "无" else dialogHandlers.joinToString(", "))
+        }
         val micLine = "麦克风权限：${if (micGranted) "已授权 ✓" else "未授权（点第 3 步开启）"}"
 
-        statusView.text = "$imeLine\n$micLine\n$voiceEngineLine"
+        statusView.text = "$imeLine\n$micLine\n$voiceEngineLine\n$detailLine"
         statusView.setTextColor(
             Color.parseColor(if (isCurrent) "#047857" else "#1F2937")
         )
