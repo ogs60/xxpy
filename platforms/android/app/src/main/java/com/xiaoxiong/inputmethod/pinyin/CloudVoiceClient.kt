@@ -25,7 +25,9 @@ class CloudVoiceClient {
 
     interface RecordingCallback {
         fun onStarted()
-        fun onLevelChanged(level: Float, elapsedSeconds: Int)
+        fun onLevelChanged(level: Float, elapsedSeconds: Int, hasSpeech: Boolean, pausing: Boolean)
+        fun onAutoStopRequested()
+        fun onNoSpeechTimeout()
         fun onMaxDurationReached()
         fun onError(message: String)
     }
@@ -87,6 +89,12 @@ class CloudVoiceClient {
         val thread = Thread {
             val readBuf = ByteArray(bufferSize)
             var lastUiMs = 0L
+            var hasDetectedSpeech = false
+            var consecutiveSpeechFrames = 0
+            var lastSpeechMs = startTimeMs
+            var ambientRms = 0.006f
+            var ambientSamples = 0
+
             while (isRecording) {
                 val read = try {
                     recorder.read(readBuf, 0, readBuf.size)
@@ -100,13 +108,50 @@ class CloudVoiceClient {
                         }
                     }
                     val now = System.currentTimeMillis()
+                    val elapsedMs = now - startTimeMs
+                    val rawRms = computeRawRms(readBuf, read)
+
+                    if (elapsedMs >= WARMUP_SKIP_MS) {
+                        if (!hasDetectedSpeech && (ambientSamples < 4 || rawRms < ambientRms * 1.8f)) {
+                            val blended = if (ambientSamples == 0) rawRms else ambientRms * 0.85f + rawRms * 0.15f
+                            ambientRms = max(0.002f, min(0.022f, blended))
+                            ambientSamples++
+                        }
+
+                        val startThreshold = max(MIN_SPEECH_RMS, ambientRms * 2.5f)
+                        val activeThreshold = if (hasDetectedSpeech) startThreshold * 0.72f else startThreshold
+
+                        if (rawRms >= activeThreshold) {
+                            consecutiveSpeechFrames++
+                            if (hasDetectedSpeech || consecutiveSpeechFrames >= 2) {
+                                hasDetectedSpeech = true
+                                lastSpeechMs = now
+                            }
+                        } else {
+                            consecutiveSpeechFrames = 0
+                        }
+
+                        if (hasDetectedSpeech && now - lastSpeechMs >= SILENCE_AUTO_STOP_MS) {
+                            isRecording = false
+                            mainHandler.post { callback.onAutoStopRequested() }
+                            break
+                        }
+                        if (!hasDetectedSpeech && elapsedMs >= NO_SPEECH_TIMEOUT_MS) {
+                            isRecording = false
+                            mainHandler.post { callback.onNoSpeechTimeout() }
+                            break
+                        }
+                    }
+
                     if (now - lastUiMs >= 70L) {
                         lastUiMs = now
-                        val level = computeNormalizedRms(readBuf, read)
-                        val elapsed = ((now - startTimeMs) / 1000L).toInt()
+                        val level = max(0f, min(1f, rawRms * 6f))
+                        val elapsed = (elapsedMs / 1000L).toInt()
+                        val speechSnap = hasDetectedSpeech
+                        val pausingSnap = speechSnap && (now - lastSpeechMs >= 350L)
                         mainHandler.post {
                             if (isRecording) {
-                                callback.onLevelChanged(level, elapsed)
+                                callback.onLevelChanged(level, elapsed, speechSnap, pausingSnap)
                             }
                         }
                     }
@@ -311,7 +356,7 @@ class CloudVoiceClient {
         }.getOrDefault("")
     }
 
-    private fun computeNormalizedRms(pcm: ByteArray, length: Int): Float {
+    private fun computeRawRms(pcm: ByteArray, length: Int): Float {
         var sumSq = 0.0
         var count = 0
         var i = 0
@@ -325,8 +370,7 @@ class CloudVoiceClient {
             i += 2
         }
         if (count == 0) return 0f
-        val rms = sqrt(sumSq / count).toFloat()
-        return max(0f, min(1f, rms * 6f))
+        return sqrt(sumSq / count).toFloat()
     }
 
     private fun wrapPcmAsWav(pcm: ByteArray): ByteArray {
@@ -386,6 +430,10 @@ class CloudVoiceClient {
         private const val SAMPLE_RATE = 16_000
         private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 4 // 0.25s
         private const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * 60 // 60s
+        private const val WARMUP_SKIP_MS = 160L
+        private const val SILENCE_AUTO_STOP_MS = 1_100L
+        private const val NO_SPEECH_TIMEOUT_MS = 7_000L
+        private const val MIN_SPEECH_RMS = 0.011f
         private val SPECIAL_TAG_REGEX = Regex("<\\|[^|]+\\|>")
     }
 }

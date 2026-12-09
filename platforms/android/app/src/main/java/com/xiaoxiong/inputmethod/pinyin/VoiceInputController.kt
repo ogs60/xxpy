@@ -211,7 +211,7 @@ class VoiceInputController(
 
         setMicActiveStyle(true)
         statusText.text = "正在聆听，请说话..."
-        previewText.text = "说完请点击下方「说完」即可识别上屏"
+        previewText.text = "说完停顿约 1 秒会自动识别上屏（也可手动点「说完」）"
         secondaryAction = SecondaryAction.NONE
         secondaryBtn.visibility = View.GONE
         primaryAction = PrimaryAction.FINISH_LISTENING
@@ -227,7 +227,12 @@ class VoiceInputController(
                 primaryBtn.isEnabled = true
             }
 
-            override fun onLevelChanged(level: Float, elapsedSeconds: Int) {
+            override fun onLevelChanged(
+                level: Float,
+                elapsedSeconds: Int,
+                hasSpeech: Boolean,
+                pausing: Boolean
+            ) {
                 if (currentSession != sessionId || !recording) return
                 val scale = 1f + level * 0.24f
                 micCircle.scaleX = scale
@@ -235,6 +240,25 @@ class VoiceInputController(
                 val mins = elapsedSeconds / 60
                 val secs = elapsedSeconds % 60
                 statusText.text = "正在聆听 · %02d:%02d".format(mins, secs)
+                previewText.text = when {
+                    pausing -> "检测到停顿，即将自动识别上屏..."
+                    hasSpeech -> "正在接收语音，说完停顿 1 秒自动转录"
+                    else -> "请说话，说完停顿约 1 秒会自动识别上屏"
+                }
+            }
+
+            override fun onAutoStopRequested() {
+                if (currentSession != sessionId || !recording) return
+                finishAndTranscribe(currentSession, config)
+            }
+
+            override fun onNoSpeechTimeout() {
+                if (currentSession != sessionId || !recording) return
+                recording = false
+                micCircle.scaleX = 1f
+                micCircle.scaleY = 1f
+                cloudClient.stopRecordingOnly()
+                showErrorState("未检测到说话，请重试")
             }
 
             override fun onMaxDurationReached() {
