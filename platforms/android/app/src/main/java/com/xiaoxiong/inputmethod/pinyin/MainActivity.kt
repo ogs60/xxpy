@@ -10,9 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.speech.RecognitionService
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
@@ -91,11 +89,90 @@ class MainActivity : Activity() {
             requestVoicePermission()
         }
 
+        val voiceConfig = VoiceConfig.load(this)
+        val voiceCardLabel = TextView(this).apply {
+            text = "云端语音设置（推荐硅基流动免费模型 SenseVoiceSmall）："
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#374151"))
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        val voiceCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#D1D5DB"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        val voiceTip = TextView(this).apply {
+            text = "前往 cloud.siliconflow.cn 免费注册并创建 API Key，粘贴到下方保存即可直接使用话筒语音输入。"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.parseColor("#6B7280"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        val apiKeyInput = makeConfigInput("粘贴 API Key（例如 sk-...）", voiceConfig.apiKey)
+        val apiUrlInput = makeConfigInput("接口地址", voiceConfig.apiUrl)
+        val modelInput = makeConfigInput("模型名称", voiceConfig.model)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+        }
+        val saveVoiceBtn = makeInlineButton("保存语音配置", "#2563EB", "#FFFFFF") {
+            VoiceConfig.save(
+                context = this,
+                apiUrl = apiUrlInput.text.toString(),
+                apiKey = apiKeyInput.text.toString(),
+                model = modelInput.text.toString()
+            )
+            val saved = VoiceConfig.load(this)
+            apiUrlInput.setText(saved.apiUrl)
+            modelInput.setText(saved.model)
+            refreshStatus()
+            Toast.makeText(
+                this,
+                if (saved.hasApiKey) "已保存！点键盘话筒即可试用语音输入" else "已保存（请记得填写 API Key）",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        val resetVoiceBtn = makeInlineButton("恢复默认模型", "#E5E7EB", "#374151") {
+            apiUrlInput.setText(VoiceConfig.DEFAULT_API_URL)
+            modelInput.setText(VoiceConfig.DEFAULT_MODEL)
+            VoiceConfig.save(
+                context = this,
+                apiUrl = VoiceConfig.DEFAULT_API_URL,
+                apiKey = apiKeyInput.text.toString(),
+                model = VoiceConfig.DEFAULT_MODEL
+            )
+            refreshStatus()
+            Toast.makeText(this, "已恢复硅基流动默认配置", Toast.LENGTH_SHORT).show()
+        }
+        btnRow.addView(saveVoiceBtn, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
+        btnRow.addView(resetVoiceBtn, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) })
+
+        voiceCard.addView(voiceTip)
+        voiceCard.addView(apiKeyInput)
+        voiceCard.addView(apiUrlInput)
+        voiceCard.addView(modelInput)
+        voiceCard.addView(btnRow)
+
         val testLabel = TextView(this).apply {
             text = "打字测试区（启用并切换后点下方输入框体验）："
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.parseColor("#374151"))
-            setPadding(0, dp(14), 0, dp(8))
+            setPadding(0, dp(10), 0, dp(8))
         }
         val testBox = EditText(this).apply {
             hint = "试试全拼、简拼、连打记忆或中文标点..."
@@ -118,6 +195,8 @@ class MainActivity : Activity() {
         root.addView(enableBtn)
         root.addView(switchBtn)
         root.addView(micPermBtn)
+        root.addView(voiceCardLabel)
+        root.addView(voiceCard)
         root.addView(testLabel)
         root.addView(testBox)
         scroll.addView(root)
@@ -179,35 +258,62 @@ class MainActivity : Activity() {
         }
 
         val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val hasRecognizer = SpeechRecognizer.isRecognitionAvailable(this)
-        val hasDialog = VoiceBridgeActivity.canLaunchSystemRecognize(this)
-        val services = packageManager
-            .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
-            .mapNotNull { it.serviceInfo?.let { si -> "${si.packageName}(exported=${si.exported})" } }
-            .distinct()
-        val dialogHandlers = packageManager
-            .queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
-            .mapNotNull { it.activityInfo?.packageName }
-            .distinct()
-        val defaultSvc = runCatching {
-            Settings.Secure.getString(contentResolver, "voice_recognition_service")
-        }.getOrNull().orEmpty().ifBlank { "未设置" }
-        val voiceEngineLine = when {
-            hasRecognizer -> "系统语音服务：已检测到后台识别服务（SpeechRecognizer）"
-            hasDialog -> "系统语音服务：检测到系统语音弹窗（ACTION_RECOGNIZE_SPEECH）"
-            else -> "系统语音服务：未检测到系统公开语音识别接口"
-        }
-        val detailLine = buildString {
-            append("默认识别服务：").append(defaultSvc)
-            append("\n后台引擎：").append(if (services.isEmpty()) "无" else services.joinToString(", "))
-            append("\n弹窗引擎：").append(if (dialogHandlers.isEmpty()) "无" else dialogHandlers.joinToString(", "))
-        }
+        val voiceCfg = VoiceConfig.load(this)
         val micLine = "麦克风权限：${if (micGranted) "已授权 ✓" else "未授权（点第 3 步开启）"}"
+        val cloudLine = if (voiceCfg.hasApiKey) {
+            "云端语音：已配置 API Key ✓（${voiceCfg.model.substringAfterLast('/')}）"
+        } else {
+            "云端语音：未填写 API Key（请在下方填入后保存）"
+        }
 
-        statusView.text = "$imeLine\n$micLine\n$voiceEngineLine\n$detailLine"
+        statusView.text = "$imeLine\n$micLine\n$cloudLine"
         statusView.setTextColor(
             Color.parseColor(if (isCurrent) "#047857" else "#1F2937")
         )
+    }
+
+    private fun makeConfigInput(hintText: String, initialValue: String): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            setText(initialValue)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.parseColor("#111827"))
+            setHintTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#F9FAFB"))
+                setStroke(dp(1), Color.parseColor("#E5E7EB"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+    }
+
+    private fun makeInlineButton(
+        label: String,
+        bgHex: String,
+        textHex: String,
+        onClick: () -> Unit
+    ): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor(textHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(bgHex))
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     companion object {
