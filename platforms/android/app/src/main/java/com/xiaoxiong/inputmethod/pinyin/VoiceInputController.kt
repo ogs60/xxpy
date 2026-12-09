@@ -32,7 +32,7 @@ class VoiceInputController(
     val overlayView: LinearLayout
 
     private val appContext = context.applicationContext
-    private val cloudClient = CloudVoiceClient()
+    private val cloudClient = CloudVoiceClient(appContext.cacheDir)
 
     private val micCircle: LinearLayout
     private val micIcon: ImageView
@@ -219,6 +219,9 @@ class VoiceInputController(
         primaryBtn.isEnabled = false
         primaryBtn.visibility = View.VISIBLE
         showOverlay()
+
+        // 录音启动的同时异步预热 HTTPS/TLS 长连接，省去上传前握手耗时
+        cloudClient.prewarm(config)
 
         val started = cloudClient.startRecording(object : CloudVoiceClient.RecordingCallback {
             override fun onStarted() {

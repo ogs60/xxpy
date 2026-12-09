@@ -3,12 +3,17 @@ package com.xiaoxiong.inputmethod.pinyin
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -20,8 +25,9 @@ import kotlin.math.sqrt
 
 /**
  * 原生 AudioRecord 录音 + 云端语音转文字客户端（OpenAI /v1/audio/transcriptions 兼容协议）。
+ * 含：HTTPS 连接预热、首尾静音裁剪、AAC(.m4a) 高压缩上传与 WAV 自动兜底。
  */
-class CloudVoiceClient {
+class CloudVoiceClient(private val cacheDir: File) {
 
     interface RecordingCallback {
         fun onStarted()
@@ -32,19 +38,56 @@ class CloudVoiceClient {
         fun onError(message: String)
     }
 
+    private data class RecordedClip(
+        val rawPcm: ByteArray,
+        val firstSpeechByte: Int,
+        val lastSpeechByte: Int
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val prewarmExecutor = Executors.newSingleThreadExecutor()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
 
     private val lock = Any()
     private var audioRecord: AudioRecord? = null
     private var recordThread: Thread? = null
     private var pcmBuffer: ByteArrayOutputStream? = null
+    private var firstSpeechByteOffset = -1
+    private var lastSpeechByteOffset = 0
 
     @Volatile
     private var isRecording = false
 
     @Volatile
     private var startTimeMs = 0L
+
+    @Volatile
+    private var lastPrewarmMs = 0L
+
+    @Volatile
+    private var preferWavFallback = false
+
+    fun prewarm(config: VoiceConfig) {
+        if (!config.hasApiKey) return
+        val now = System.currentTimeMillis()
+        if (now - lastPrewarmMs < PREWARM_COOLDOWN_MS) return
+        lastPrewarmMs = now
+        prewarmExecutor.execute {
+            runCatching {
+                val targetUrl = URL(config.apiUrl)
+                val healthUrl = URL(targetUrl.protocol, targetUrl.host, targetUrl.port, "/")
+                val conn = (healthUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    useCaches = false
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { it.readBytes() }
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun startRecording(callback: RecordingCallback): Boolean {
@@ -72,6 +115,8 @@ class CloudVoiceClient {
         synchronized(lock) {
             audioRecord = recorder
             pcmBuffer = stream
+            firstSpeechByteOffset = -1
+            lastSpeechByteOffset = 0
             isRecording = true
             startTimeMs = System.currentTimeMillis()
         }
@@ -91,6 +136,7 @@ class CloudVoiceClient {
             var lastUiMs = 0L
             var hasDetectedSpeech = false
             var consecutiveSpeechFrames = 0
+            var candidateStartByte = -1
             var lastSpeechMs = startTimeMs
             var ambientRms = 0.006f
             var ambientSamples = 0
@@ -102,11 +148,20 @@ class CloudVoiceClient {
                     -1
                 }
                 if (read > 0) {
+                    val frameStartByte: Int
+                    val frameEndByte: Int
                     synchronized(lock) {
-                        if (pcmBuffer != null && pcmBuffer!!.size() < MAX_PCM_BYTES) {
-                            pcmBuffer!!.write(readBuf, 0, read)
+                        val buf = pcmBuffer
+                        if (buf != null && buf.size() < MAX_PCM_BYTES) {
+                            frameStartByte = buf.size()
+                            buf.write(readBuf, 0, read)
+                            frameEndByte = buf.size()
+                        } else {
+                            frameStartByte = buf?.size() ?: 0
+                            frameEndByte = frameStartByte
                         }
                     }
+
                     val now = System.currentTimeMillis()
                     val elapsedMs = now - startTimeMs
                     val rawRms = computeRawRms(readBuf, read)
@@ -122,13 +177,27 @@ class CloudVoiceClient {
                         val activeThreshold = if (hasDetectedSpeech) startThreshold * 0.72f else startThreshold
 
                         if (rawRms >= activeThreshold) {
+                            if (consecutiveSpeechFrames == 0) {
+                                candidateStartByte = frameStartByte
+                            }
                             consecutiveSpeechFrames++
                             if (hasDetectedSpeech || consecutiveSpeechFrames >= 3) {
-                                hasDetectedSpeech = true
+                                if (!hasDetectedSpeech) {
+                                    hasDetectedSpeech = true
+                                    synchronized(lock) {
+                                        if (firstSpeechByteOffset < 0) {
+                                            firstSpeechByteOffset = max(0, candidateStartByte)
+                                        }
+                                    }
+                                }
                                 lastSpeechMs = now
+                                synchronized(lock) {
+                                    lastSpeechByteOffset = frameEndByte
+                                }
                             }
                         } else {
                             consecutiveSpeechFrames = 0
+                            candidateStartByte = -1
                         }
 
                         if (hasDetectedSpeech && now - lastSpeechMs >= SILENCE_AUTO_STOP_MS) {
@@ -155,8 +224,7 @@ class CloudVoiceClient {
                             }
                         }
                     }
-                    val totalBytes = synchronized(lock) { pcmBuffer?.size() ?: 0 }
-                    if (totalBytes >= MAX_PCM_BYTES) {
+                    if (frameEndByte >= MAX_PCM_BYTES) {
                         isRecording = false
                         mainHandler.post { callback.onMaxDurationReached() }
                         break
@@ -181,16 +249,31 @@ class CloudVoiceClient {
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        val pcmBytes = finishAndExtractPcm()
-        if (pcmBytes.size < MIN_PCM_BYTES) {
-            mainHandler.post { onError("说话时间太短，请按住或说完后再点击「说完」") }
+        val clip = finishAndExtractClip()
+        val trimmedPcm = trimSilence(clip)
+        if (trimmedPcm.size < MIN_PCM_BYTES) {
+            mainHandler.post { onError("说话时间太短，请说完后再试") }
             return
         }
 
-        val wavBytes = wrapPcmAsWav(pcmBytes)
         uploadExecutor.execute {
             try {
-                val text = uploadWav(config, wavBytes)
+                val m4aBytes = if (!preferWavFallback) encodePcmToM4a(trimmedPcm) else null
+                val text = if (m4aBytes != null) {
+                    try {
+                        uploadAudio(config, m4aBytes, "voice.m4a", "audio/mp4")
+                    } catch (e: VoiceApiException) {
+                        if (e.httpCode == 400 || e.httpCode == 415) {
+                            preferWavFallback = true
+                            uploadAudio(config, wrapPcmAsWav(trimmedPcm), "voice.wav", "audio/wav")
+                        } else {
+                            throw e
+                        }
+                    }
+                } else {
+                    uploadAudio(config, wrapPcmAsWav(trimmedPcm), "voice.wav", "audio/wav")
+                }
+
                 mainHandler.post {
                     if (text.isNotEmpty()) {
                         onSuccess(text)
@@ -214,12 +297,127 @@ class CloudVoiceClient {
     }
 
     fun stopRecordingOnly() {
-        finishAndExtractPcm()
+        finishAndExtractClip()
     }
 
     fun destroy() {
         stopRecordingOnly()
+        prewarmExecutor.shutdownNow()
         uploadExecutor.shutdownNow()
+    }
+
+    private fun trimSilence(clip: RecordedClip): ByteArray {
+        val raw = clip.rawPcm
+        if (clip.firstSpeechByte < 0 || clip.lastSpeechByte <= clip.firstSpeechByte) {
+            return raw
+        }
+        val evenMask = 1.inv()
+        val start = max(0, clip.firstSpeechByte - PRE_ROLL_BYTES) and evenMask
+        val end = min(raw.size, clip.lastSpeechByte + POST_ROLL_BYTES) and evenMask
+        if (end - start < MIN_PCM_BYTES) {
+            return raw
+        }
+        if (start == 0 && end == raw.size) {
+            return raw
+        }
+        return raw.copyOfRange(start, end)
+    }
+
+    private fun encodePcmToM4a(pcm: ByteArray): ByteArray? {
+        var codec: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        val outFile = File(cacheDir, "xxpy_voice_${System.nanoTime()}.m4a")
+        try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, AAC_BIT_RATE)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            }
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            var trackIndex = -1
+            var inputOffset = 0
+            var inputDone = false
+            var outputDone = false
+            val info = MediaCodec.BufferInfo()
+            val deadlineMs = System.currentTimeMillis() + 1_500L
+
+            while (!outputDone && System.currentTimeMillis() < deadlineMs) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(4_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            if (inputOffset >= pcm.size) {
+                                val ptsUs = (pcm.size.toLong() / 2L) * 1_000_000L / SAMPLE_RATE
+                                codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                inBuf.clear()
+                                val chunk = min(inBuf.remaining(), pcm.size - inputOffset)
+                                inBuf.put(pcm, inputOffset, chunk)
+                                val ptsUs = (inputOffset.toLong() / 2L) * 1_000_000L / SAMPLE_RATE
+                                codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
+                                inputOffset += chunk
+                            }
+                        }
+                    }
+                }
+
+                while (true) {
+                    val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    } else if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null &&
+                            muxerStarted &&
+                            (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                            info.size > 0
+                        ) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            muxer.writeSampleData(trackIndex, outBuf, info)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            if (!outputDone || !muxerStarted) {
+                return null
+            }
+            // 先正常停止 muxer 写入完整 moov atom 再读取字节
+            muxer.stop()
+            muxerStarted = false
+
+            if (!outFile.exists()) return null
+            val bytes = outFile.readBytes()
+            return if (bytes.size in 128 until pcm.size) bytes else null
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { if (muxerStarted) muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { outFile.delete() }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -252,7 +450,7 @@ class CloudVoiceClient {
         return null
     }
 
-    private fun finishAndExtractPcm(): ByteArray {
+    private fun finishAndExtractClip(): RecordedClip {
         isRecording = false
         val threadToJoin: Thread?
         val recorderToStop: AudioRecord?
@@ -281,17 +479,29 @@ class CloudVoiceClient {
 
         return synchronized(lock) {
             val data = pcmBuffer?.toByteArray() ?: ByteArray(0)
+            val clip = RecordedClip(
+                rawPcm = data,
+                firstSpeechByte = firstSpeechByteOffset,
+                lastSpeechByte = lastSpeechByteOffset
+            )
             pcmBuffer = null
-            data
+            firstSpeechByteOffset = -1
+            lastSpeechByteOffset = 0
+            clip
         }
     }
 
-    private fun uploadWav(config: VoiceConfig, wavBytes: ByteArray): String {
+    private fun uploadAudio(
+        config: VoiceConfig,
+        audioBytes: ByteArray,
+        fileName: String,
+        mimeType: String
+    ): String {
         val boundary = "----XiaoXiongVoice${System.currentTimeMillis()}"
         val conn = (URL(config.apiUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 12_000
-            readTimeout = 25_000
+            connectTimeout = 10_000
+            readTimeout = 20_000
             doInput = true
             doOutput = true
             useCaches = false
@@ -300,19 +510,17 @@ class CloudVoiceClient {
             setRequestProperty("Accept", "application/json")
         }
 
-        try {
+        return try {
             DataOutputStream(conn.outputStream).use { out ->
-                // model 字段
                 out.writeBytes("--$boundary\r\n")
                 out.writeBytes("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
                 out.write(config.model.toByteArray(Charsets.UTF_8))
                 out.writeBytes("\r\n")
 
-                // file 字段
                 out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n")
-                out.writeBytes("Content-Type: audio/wav\r\n\r\n")
-                out.write(wavBytes)
+                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\n")
+                out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+                out.write(audioBytes)
                 out.writeBytes("\r\n--$boundary--\r\n")
                 out.flush()
             }
@@ -329,19 +537,21 @@ class CloudVoiceClient {
                     429 -> "请求过于频繁或额度超限 (429)"
                     else -> if (detail.isNotEmpty()) "识别失败 ($code)：$detail" else "识别失败 ($code)"
                 }
-                throw VoiceApiException(msg)
+                throw VoiceApiException(code, msg)
             }
 
             val rawText = runCatching {
                 JSONObject(body).optString("text", "")
             }.getOrDefault(body)
 
-            // 清理少数模型可能附带的 <|zh|> / <|EMO_UNKNOWN|> 控制标记
-            return rawText
+            rawText
                 .replace(SPECIAL_TAG_REGEX, "")
                 .trim()
-        } finally {
-            conn.disconnect()
+        } catch (t: Throwable) {
+            if (t !is VoiceApiException) {
+                runCatching { conn.disconnect() }
+            }
+            throw t
         }
     }
 
@@ -377,7 +587,6 @@ class CloudVoiceClient {
         val totalDataLen = pcm.size + 36
         val byteRate = SAMPLE_RATE * 1 * 16 / 8
         val header = ByteArray(44)
-        // RIFF header
         header[0] = 'R'.code.toByte()
         header[1] = 'I'.code.toByte()
         header[2] = 'F'.code.toByte()
@@ -387,19 +596,17 @@ class CloudVoiceClient {
         header[9] = 'A'.code.toByte()
         header[10] = 'V'.code.toByte()
         header[11] = 'E'.code.toByte()
-        // fmt chunk
         header[12] = 'f'.code.toByte()
         header[13] = 'm'.code.toByte()
         header[14] = 't'.code.toByte()
         header[15] = ' '.code.toByte()
-        writeIntLE(header, 16, 16) // PCM chunk size
-        writeShortLE(header, 20, 1) // AudioFormat = 1 (PCM)
-        writeShortLE(header, 22, 1) // NumChannels = 1
+        writeIntLE(header, 16, 16)
+        writeShortLE(header, 20, 1)
+        writeShortLE(header, 22, 1)
         writeIntLE(header, 24, SAMPLE_RATE)
         writeIntLE(header, 28, byteRate)
-        writeShortLE(header, 32, 2) // BlockAlign = 2
-        writeShortLE(header, 34, 16) // BitsPerSample = 16
-        // data chunk
+        writeShortLE(header, 32, 2)
+        writeShortLE(header, 34, 16)
         header[36] = 'd'.code.toByte()
         header[37] = 'a'.code.toByte()
         header[38] = 't'.code.toByte()
@@ -424,13 +631,17 @@ class CloudVoiceClient {
         buf[offset + 1] = ((value ushr 8) and 0xFF).toByte()
     }
 
-    private class VoiceApiException(message: String) : Exception(message)
+    private class VoiceApiException(val httpCode: Int, message: String) : Exception(message)
 
     companion object {
         private const val SAMPLE_RATE = 16_000
         private const val READ_CHUNK_BYTES = 1_280 // 40ms @ 16kHz 16-bit mono
         private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 4 // 0.25s
         private const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * 60 // 60s
+        private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 * 240 / 1000 // 240ms
+        private const val POST_ROLL_BYTES = SAMPLE_RATE * 2 * 160 / 1000 // 160ms
+        private const val AAC_BIT_RATE = 24_000
+        private const val PREWARM_COOLDOWN_MS = 20_000L
         private const val WARMUP_SKIP_MS = 160L
         private const val SILENCE_AUTO_STOP_MS = 500L
         private const val NO_SPEECH_TIMEOUT_MS = 7_000L
