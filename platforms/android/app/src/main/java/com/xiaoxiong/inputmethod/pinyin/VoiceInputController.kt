@@ -211,7 +211,7 @@ class VoiceInputController(
 
         setMicActiveStyle(true)
         statusText.text = "正在聆听，请说话..."
-        previewText.text = "说完停顿约 1 秒会自动识别上屏（也可手动点「说完」）"
+        previewText.text = "说完停顿 0.5 秒自动识别上屏（也可手动点「说完」）"
         secondaryAction = SecondaryAction.NONE
         secondaryBtn.visibility = View.GONE
         primaryAction = PrimaryAction.FINISH_LISTENING
@@ -241,9 +241,9 @@ class VoiceInputController(
                 val secs = elapsedSeconds % 60
                 statusText.text = "正在聆听 · %02d:%02d".format(mins, secs)
                 previewText.text = when {
-                    pausing -> "检测到停顿，即将自动识别上屏..."
-                    hasSpeech -> "正在接收语音，说完停顿 1 秒自动转录"
-                    else -> "请说话，说完停顿约 1 秒会自动识别上屏"
+                    pausing -> "检测到停顿，正在准备识别..."
+                    hasSpeech -> "正在接收语音，停顿 0.5 秒自动上屏"
+                    else -> "请说话，说完停顿 0.5 秒自动识别上屏"
                 }
             }
 

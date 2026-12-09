@@ -87,7 +87,7 @@ class CloudVoiceClient {
         mainHandler.post { callback.onStarted() }
 
         val thread = Thread {
-            val readBuf = ByteArray(bufferSize)
+            val readBuf = ByteArray(READ_CHUNK_BYTES)
             var lastUiMs = 0L
             var hasDetectedSpeech = false
             var consecutiveSpeechFrames = 0
@@ -123,7 +123,7 @@ class CloudVoiceClient {
 
                         if (rawRms >= activeThreshold) {
                             consecutiveSpeechFrames++
-                            if (hasDetectedSpeech || consecutiveSpeechFrames >= 2) {
+                            if (hasDetectedSpeech || consecutiveSpeechFrames >= 3) {
                                 hasDetectedSpeech = true
                                 lastSpeechMs = now
                             }
@@ -148,7 +148,7 @@ class CloudVoiceClient {
                         val level = max(0f, min(1f, rawRms * 6f))
                         val elapsed = (elapsedMs / 1000L).toInt()
                         val speechSnap = hasDetectedSpeech
-                        val pausingSnap = speechSnap && (now - lastSpeechMs >= 350L)
+                        val pausingSnap = speechSnap && (now - lastSpeechMs >= 200L)
                         mainHandler.post {
                             if (isRecording) {
                                 callback.onLevelChanged(level, elapsed, speechSnap, pausingSnap)
@@ -428,10 +428,11 @@ class CloudVoiceClient {
 
     companion object {
         private const val SAMPLE_RATE = 16_000
+        private const val READ_CHUNK_BYTES = 1_280 // 40ms @ 16kHz 16-bit mono
         private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 4 // 0.25s
         private const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * 60 // 60s
         private const val WARMUP_SKIP_MS = 160L
-        private const val SILENCE_AUTO_STOP_MS = 1_100L
+        private const val SILENCE_AUTO_STOP_MS = 500L
         private const val NO_SPEECH_TIMEOUT_MS = 7_000L
         private const val MIN_SPEECH_RMS = 0.011f
         private val SPECIAL_TAG_REGEX = Regex("<\\|[^|]+\\|>")
