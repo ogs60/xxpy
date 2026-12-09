@@ -69,16 +69,19 @@ jobs:
 
       - name: Fetch full dictionary from macOS release
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -like "*macos.zip" } | Select-Object -First 1
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $rels = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases" -Headers $headers
+          $asset = $rels | ForEach-Object { $_.assets } | Where-Object { $_.name -like "*macos.zip" } | Select-Object -First 1
           if ($asset) {
             Invoke-WebRequest $asset.browser_download_url -OutFile macos.zip
-            Expand-Archive macos.zip -DestinationPath macos-pkg
+            Expand-Archive macos.zip -DestinationPath macos-pkg -Force
             $tsv = Get-ChildItem -Recurse macos-pkg -Filter full.tsv | Select-Object -First 1
             if ($tsv) { Copy-Item $tsv.FullName full.tsv }
           }
-          if (Test-Path full.tsv) { Write-Host "full.tsv ready" } else { Write-Warning "full.tsv not found, package will use built-in dictionary only" }
+          if (Test-Path full.tsv) { Write-Host "full.tsv ready" } else { Write-Error "full.tsv not found in GitHub Releases"; exit 1 }
 
       - name: Package
         shell: pwsh
