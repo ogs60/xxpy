@@ -58,5 +58,5 @@ install.bat        :: 管理员运行：拷到 %ProgramFiles%\XiaoXiongPinyin �
 uninstall.bat      :: 管理员运行：注销并删除
 ```
 
-已知限制（v1）：仅 x64（32 位程序里不可用）；无图标资源；候选窗为固定字号、
-未做 DPI 缩放；未拆独立 UI 进程（UWP/AppContainer 下候选窗与词库读写可能受限）。
+已知限制（v1）：仅 x64（32 位程序里不可用）；候选窗为固定字号；
+未拆独立 UI 进程（UWP/AppContainer 下候选窗与词库读写可能受限）。

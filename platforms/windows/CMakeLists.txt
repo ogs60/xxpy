@@ -19,7 +19,8 @@ add_library(XiaoXiongPinyin SHARED
     src/TextService.cpp
     src/CandidateWindow.cpp
     src/JsonState.cpp
-    src/exports.def)
+    src/exports.def
+    src/resource.rc)
 
 target_include_directories(XiaoXiongPinyin PRIVATE src "${CORE_DIR}/include")
 target_compile_definitions(XiaoXiongPinyin PRIVATE UNICODE _UNICODE)
