@@ -585,6 +585,9 @@ impl PinyinEngine {
         if letters.is_empty() {
             return (raw.to_string(), Vec::new(), Vec::new());
         }
+        if letters.starts_with('u') {
+            return self.compose_u_mode(raw, &letters, &forced_boundaries);
+        }
 
         let total_letters = letters.len();
         let sol = self.solve_letters(&letters, &forced_boundaries);
@@ -712,6 +715,119 @@ impl PinyinEngine {
             spans.push(total_letters);
         }
 
+        (preedit, results, spans)
+    }
+
+    /// `u` 模式拆字与笔画输入（如 udaxiao / uxiaoda -> 尖(jian)、umumu -> 林(lin)、uhsh -> 土(tu)）
+    fn compose_u_mode(
+        &self,
+        raw: &str,
+        letters: &str,
+        forced_boundaries: &[bool],
+    ) -> (String, Vec<Candidate>, Vec<usize>) {
+        let total_letters = letters.len();
+        if total_letters == 1 {
+            return (
+                "u".to_string(),
+                vec![Candidate {
+                    text: "u".to_string(),
+                    pinyin: String::new(),
+                    annotation: "拆字(如udaxiao→尖)".to_string(),
+                }],
+                vec![1],
+            );
+        }
+
+        let body = &letters[1..];
+        let body_bounds = &forced_boundaries[1..];
+        let all_strokes = body
+            .bytes()
+            .all(|b| matches!(b, b'h' | b's' | b'p' | b'n' | b'z'));
+
+        let mut scored_hits: Vec<(bool, u32, String)> = Vec::new();
+        let mut best_parts: Vec<String> = Vec::new();
+
+        if all_strokes {
+            let stroke_strs: Vec<String> = body.chars().map(|c| c.to_string()).collect();
+            let stroke_refs: Vec<&str> = stroke_strs.iter().map(String::as_str).collect();
+            for (ch, w) in self.dict.lookup_chaizi(&stroke_refs, true) {
+                scored_hits.push((true, w, ch));
+            }
+            best_parts.push(body.to_string());
+        }
+
+        let dag = build_dag_with_boundaries(body, body_bounds, true);
+        let segs = collect_u_segmentations(&dag, body.len());
+        for (idx, (all_exact, parts)) in segs.iter().enumerate() {
+            let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+            let hits = self.dict.lookup_chaizi(&refs, idx == 0);
+            if !hits.is_empty() && (best_parts.is_empty() || all_strokes) {
+                best_parts = parts.clone();
+            }
+            for (ch, w) in hits {
+                scored_hits.push((*all_exact, w, ch));
+            }
+        }
+
+        if best_parts.is_empty() {
+            if let Some((_, first_parts)) = segs.first() {
+                best_parts = first_parts.clone();
+            } else {
+                best_parts.push(body.to_string());
+            }
+        }
+
+        scored_hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+        let mut results: Vec<Candidate> = Vec::new();
+        let mut spans: Vec<usize> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for (_, _, ch) in scored_hits {
+            if results.len() >= self.config.max_candidates {
+                break;
+            }
+            if seen.insert(ch.clone()) {
+                let real_py = self.dict.lookup_char_pinyin(&ch).unwrap_or("");
+                results.push(Candidate {
+                    text: ch,
+                    pinyin: real_py.to_string(),
+                    annotation: if real_py.is_empty() {
+                        "拆字".to_string()
+                    } else {
+                        real_py.to_string()
+                    },
+                });
+                spans.push(total_letters);
+            }
+        }
+
+        // 兼容 u 开头的英文词（如 update / user / ubuntu / usb）
+        for en in self.dict.lookup_english(letters).iter().take(3) {
+            if seen.insert(en.word.clone()) {
+                results.push(Candidate {
+                    text: en.word.clone(),
+                    pinyin: String::new(),
+                    annotation: "英文".to_string(),
+                });
+                spans.push(total_letters);
+            }
+        }
+
+        if seen.insert(raw.to_string()) {
+            results.push(Candidate {
+                text: raw.to_string(),
+                pinyin: String::new(),
+                annotation: "英文".to_string(),
+            });
+            spans.push(total_letters);
+        }
+
+        let preedit = if raw.ends_with('\'') {
+            format!("u'{}'", best_parts.join("'"))
+        } else {
+            format!("u'{}", best_parts.join("'"))
+        };
         (preedit, results, spans)
     }
 
@@ -1265,6 +1381,52 @@ struct ChunkSolution {
 struct SyllablePath<'a> {
     edges: Vec<SyllableEdge<'a>>,
     end: usize,
+}
+
+fn collect_u_segmentations(dag: &[Vec<SyllableEdge<'_>>], target_len: usize) -> Vec<(bool, Vec<String>)> {
+    fn dfs(
+        dag: &[Vec<SyllableEdge<'_>>],
+        pos: usize,
+        target_len: usize,
+        all_exact: bool,
+        cur: &mut Vec<String>,
+        out: &mut Vec<(bool, Vec<String>)>,
+    ) {
+        if out.len() >= 24 {
+            return;
+        }
+        if pos == target_len {
+            if !cur.is_empty() {
+                out.push((all_exact, cur.clone()));
+            }
+            return;
+        }
+        if cur.len() >= 6 || pos >= dag.len() {
+            return;
+        }
+        for edge in &dag[pos] {
+            match edge.kind {
+                SegmentKind::Exact => {
+                    cur.push(edge.resolved.to_string());
+                    dfs(dag, edge.end, target_len, all_exact, cur, out);
+                    cur.pop();
+                }
+                SegmentKind::Prefix if edge.end == target_len => {
+                    cur.push(edge.resolved.to_string());
+                    dfs(dag, edge.end, target_len, false, cur, out);
+                    cur.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    dfs(dag, 0, target_len, true, &mut cur, &mut out);
+    // 优先全音节切分且音节数更少（紧凑，如 da'xiao 优于 da'xi'ao）
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
+    out
 }
 
 fn collect_syllable_paths<'a>(
@@ -1981,5 +2143,43 @@ mod tests {
         engine.reset();
         let st_xq = type_str(&mut engine, "xq");
         assert!(st_xq.candidates.iter().any(|c| c.annotation == "星期" && c.text.starts_with("星期")));
+    }
+
+    #[test]
+    fn supports_u_mode_chaizi_and_strokes() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str("尖\tjian\t300000\n鑫\txin\t100000\n林\tlin\t500000\n森\tsen\t400000\n土\ttu\t600000\n");
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        // 部件任意顺序均能出 "尖" 并标出读音 "jian"
+        let st1 = type_str(&mut engine, "udaxiao");
+        assert_eq!(st1.preedit, "u'da'xiao");
+        assert_eq!(st1.candidates[0].text, "尖");
+        assert_eq!(st1.candidates[0].annotation, "jian");
+
+        engine.reset();
+        let st2 = type_str(&mut engine, "uxiaoda");
+        assert_eq!(st2.candidates[0].text, "尖");
+
+        // 打字中前缀预览 (udax -> 尖)
+        engine.reset();
+        let st_mid = type_str(&mut engine, "udax");
+        assert!(st_mid.candidates.iter().any(|c| c.text == "尖"));
+
+        // 叠字拆字
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "umumu").candidates[0].text, "林");
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "umumumu").candidates[0].text, "森");
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "ujinjinjin").candidates[0].text, "鑫");
+
+        // 笔画拆字 (uhsh -> 土)
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "uhsh").candidates[0].text, "土");
+
+        // 兼容 u 开头的英文词
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "update").candidates[0].text, "update");
     }
 }

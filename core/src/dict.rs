@@ -13,6 +13,8 @@ const STARTER_DICT_TSV: &str = include_str!("../dicts/starter.tsv");
 const ENGLISH_DICT_TSV: &str = include_str!("../dicts/english.tsv");
 /// 默认内置高频中文二元搭配表
 const BIGRAMS_TSV: &str = include_str!("../dicts/bigrams.tsv");
+/// 默认内置 u 模式拆字与笔画表
+const CHAIZI_TSV: &str = include_str!("../dicts/chaizi.tsv");
 
 /// 单个词条
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,17 +59,24 @@ pub struct Dictionary {
     english_map: HashMap<String, Vec<EnglishEntry>>,
     /// 紧凑二元转移权重表（Key 为 FNV-1a(prev, next)，用于 Viterbi 整句搭配评分）
     bigram_map: HashMap<u64, u32>,
+    /// 单字最高词频读音反查表（供 u 模式拆字后标出正确拼音）
+    char_pinyin: HashMap<char, (String, u32)>,
+    /// u 模式拆字顺序索引（Key: "xiao da" 或笔画 "h s h"）
+    chaizi_exact: HashMap<String, Vec<(String, u32)>>,
+    /// u 模式拆字无序部件索引（Key: 排序后的部件拼音串，如 "da xiao" -> "尖"）
+    chaizi_bag: HashMap<String, Vec<(String, u32)>>,
     /// 用户记录递增序号，保证最近使用优先
     user_seq: u32,
 }
 
 impl Dictionary {
-    /// 创建并加载内置默认词库（含基础汉字、英文混输词表与高频二元搭配）
+    /// 创建并加载内置默认词库（含基础汉字、英文混输词表、二元搭配与 u 拆字表）
     pub fn with_starter_dict() -> Self {
         let mut dict = Self::default();
         dict.load_tsv_str(STARTER_DICT_TSV);
         dict.load_english_str(ENGLISH_DICT_TSV);
         dict.load_bigrams_str(BIGRAMS_TSV);
+        dict.load_chaizi_str(CHAIZI_TSV);
         dict
     }
 
@@ -161,6 +170,24 @@ impl Dictionary {
                             let byte_split = char_bounds[split];
                             self.insert_bigram(&word[..byte_split], &word[byte_split..], freq);
                         }
+                    }
+                }
+            }
+        }
+
+        // 记录单字最高频读音，用于 u 模式拆字反查拼音
+        if syllable_count == 1 {
+            let mut chars = word.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                match self.char_pinyin.get_mut(&ch) {
+                    Some((py, best_freq)) => {
+                        if freq > *best_freq {
+                            *py = pinyin.clone();
+                            *best_freq = freq;
+                        }
+                    }
+                    None => {
+                        self.char_pinyin.insert(ch, (pinyin.clone(), freq));
                     }
                 }
             }
@@ -435,6 +462,148 @@ impl Dictionary {
     /// 精确查询英文混输词条（按小写键匹配）
     pub fn lookup_english(&self, lower: &str) -> &[EnglishEntry] {
         self.english_map.get(lower).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// 加载 u 模式拆字/笔画表（`字\t空格分隔部件拼音或笔画\t权重`）
+    pub fn load_chaizi_str(&mut self, content: &str) -> usize {
+        let mut count = 0;
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split('\t');
+            let Some(ch) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(comp_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let weight: u32 = parts
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(90_000);
+
+            let key = normalize_pinyin_key(comp_raw);
+            if key.is_empty() {
+                continue;
+            }
+            let is_stroke = key.split(' ').all(|t| matches!(t, "h" | "s" | "p" | "n" | "z"));
+
+            Self::upsert_chaizi_bucket(&mut self.chaizi_exact, key.clone(), ch, weight);
+            if !is_stroke {
+                let mut sorted_parts: Vec<&str> = key.split(' ').collect();
+                sorted_parts.sort_unstable();
+                let bag_key = sorted_parts.join(" ");
+                if bag_key != key {
+                    Self::upsert_chaizi_bucket(&mut self.chaizi_bag, bag_key, ch, weight);
+                }
+            }
+            count += 1;
+        }
+        count
+    }
+
+    fn upsert_chaizi_bucket(
+        map: &mut HashMap<String, Vec<(String, u32)>>,
+        key: String,
+        ch: &str,
+        weight: u32,
+    ) {
+        let bucket = map.entry(key).or_default();
+        if let Some(existing) = bucket.iter_mut().find(|(w, _)| w == ch) {
+            existing.1 = existing.1.max(weight);
+        } else {
+            bucket.push((ch.to_string(), weight));
+        }
+        bucket.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+
+    /// 按单字反查最常用拼音（如 "尖" -> Some("jian")）
+    pub fn lookup_char_pinyin(&self, ch: &str) -> Option<&str> {
+        let mut it = ch.chars();
+        let (Some(c), None) = (it.next(), it.next()) else {
+            return None;
+        };
+        self.char_pinyin.get(&c).map(|(py, _)| py.as_str())
+    }
+
+    /// 按部件拼音序列（支持顺序与无序）查询拆字候选，返回 (字, 权重)
+    pub fn lookup_chaizi(&self, components: &[&str], allow_prefix: bool) -> Vec<(String, u32)> {
+        if components.is_empty() {
+            return Vec::new();
+        }
+        let ordered = components.join(" ");
+        let mut sorted_parts = components.to_vec();
+        sorted_parts.sort_unstable();
+        let bag_key = sorted_parts.join(" ");
+
+        let mut out: Vec<(String, u32)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        if let Some(list) = self.chaizi_exact.get(&ordered) {
+            for (ch, w) in list {
+                if seen.insert(ch.clone()) {
+                    out.push((ch.clone(), *w));
+                }
+            }
+        }
+        if let Some(list) = self.chaizi_bag.get(&bag_key) {
+            for (ch, w) in list {
+                if seen.insert(ch.clone()) {
+                    out.push((ch.clone(), w.saturating_sub(1_000)));
+                }
+            }
+        }
+        if bag_key != ordered {
+            if let Some(list) = self.chaizi_exact.get(&bag_key) {
+                for (ch, w) in list {
+                    if seen.insert(ch.clone()) {
+                        out.push((ch.clone(), w.saturating_sub(1_000)));
+                    }
+                }
+            }
+        }
+
+        // 若精确拆字较少且允许前缀补全（例如刚输入 udax 或 uhs），从拆字表中补充前缀匹配预览
+        if allow_prefix && out.len() < 8 {
+            let mut prefix_hits: Vec<(String, u32)> = Vec::new();
+            let prefix_with_space = format!("{ordered} ");
+            let last_comp = components[components.len() - 1];
+            let head_comps = &components[..components.len() - 1];
+            for (k, list) in &self.chaizi_exact {
+                let ordered_match = k.starts_with(&ordered)
+                    && (k.len() == ordered.len()
+                        || k.starts_with(&prefix_with_space)
+                        || (components.len() == 1 && k.starts_with(components[0])));
+                let unordered_prefix_match = if !ordered_match && !head_comps.is_empty() {
+                    let k_parts: Vec<&str> = k.split(' ').collect();
+                    k_parts.len() >= components.len()
+                        && head_comps.iter().all(|h| k_parts.contains(h))
+                        && k_parts.iter().any(|kp| kp.starts_with(last_comp))
+                } else {
+                    false
+                };
+                if ordered_match || unordered_prefix_match {
+                    for (ch, w) in list {
+                        if !seen.contains(ch) {
+                            prefix_hits.push((ch.clone(), *w));
+                        }
+                    }
+                }
+            }
+            prefix_hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for (ch, w) in prefix_hits {
+                if seen.insert(ch.clone()) {
+                    out.push((ch, w));
+                    if out.len() >= 15 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        out
     }
 
     /// 精准查询完整拼音串（优先返回用户历史记录，再去重追加静态词库）

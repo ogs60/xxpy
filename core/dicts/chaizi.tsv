@@ -1,0 +1,637 @@
+# XiaoXiong Pinyin u-mode component & stroke decomposition dictionary
+# Format: char<TAB>space_separated_component_pinyins<TAB>weight
+# Note: Engine supports both ordered and order-swapped component matching (e.g. udaxiao / uxiaoda -> 尖).
+# 叠字 / 品字 / 经典难读字
+林	mu mu	98000
+森	mu mu mu	98000
+从	ren ren	96000
+众	ren ren ren	98000
+炎	huo huo	96000
+焱	huo huo huo	97000
+沝	shui shui	92000
+淼	shui shui shui	98000
+鑫	jin jin jin	99000
+磊	shi shi shi	98000
+晶	ri ri ri	98000
+品	kou kou kou	98000
+吕	kou kou	96000
+回	kou kou	95000
+圭	tu tu	95000
+垚	tu tu tu	98000
+犇	niu niu niu	98000
+羴	yang yang yang	97000
+鱻	yu yu yu	98000
+骉	ma ma ma	97000
+馫	xiang xiang xiang	96000
+飍	feng feng feng	96000
+靐	lei lei lei	95000
+龘	long long long	98000
+龖	long long	94000
+騳	ma ma	93000
+猋	quan quan quan	96000
+毳	mao mao mao	96000
+掱	shou shou shou	95000
+姦	nv nv nv	94000
+矗	zhi zhi zhi	97000
+聂	er er er	96000
+轰	che you	95000
+辌	che jing	80000
+譶	yan yan yan	95000
+孨	zi zi zi	94000
+厽	si si si	92000
+惢	xin xin xin	94000
+刕	dao dao dao	94000
+皛	bai bai bai	96000
+皕	bai bai	92000
+砳	shi shi	93000
+瞐	mu mu mu	94000
+秝	he he	92000
+朤	yue yue yue yue	94000
+朋	yue yue	95000
+多	xi xi	95000
+出	shan shan	95000
+赫	chi chi	95000
+比	bi bi	90000
+羽	xi xi	88000
+哥	ke ke	95000
+竞	jing jing	90000
+竸	jing jing	90000
+槑	dai dai	94000
+叕	you you you you	93000
+叒	you you you	92000
+双	you you	94000
+歮	zhi zhi zhi	90000
+歰	zhi zhi	88000
+# 会意 / 常见拆分字
+尖	xiao da	99000
+尘	xiao tu	97000
+劣	shao li	96000
+明	ri yue	98000
+好	nv zi	98000
+妙	nv shao	96000
+如	nv kou	95000
+安	bao nv	94000
+安	mian nv	94000
+歪	bu zheng	98000
+甭	bu yong	98000
+孬	bu hao	98000
+嫑	bu yao	96000
+嘦	zhi yao	95000
+忐	shang xin	96000
+忑	xia xin	96000
+卡	shang xia	95000
+男	tian li	97000
+休	ren mu	97000
+体	ren ben	96000
+仙	ren shan	96000
+信	ren yan	96000
+保	ren dai	92000
+拿	he shou	96000
+掰	shou fen shou	97000
+看	shou mu	96000
+鲜	yu yang	97000
+鲁	yu ri	95000
+鸣	kou niao	95000
+旦	ri yi	95000
+早	ri shi	94000
+旱	ri gan	94000
+旭	jiu ri	95000
+旺	ri wang	95000
+时	ri cun	95000
+音	li ri	95000
+意	yin xin	95000
+思	tian xin	95000
+念	jin xin	95000
+忠	zhong xin	95000
+恕	ru xin	94000
+忍	ren xin	95000
+忘	wang xin	95000
+怒	nu xin	95000
+愁	qiu xin	95000
+感	xian xin	94000
+悲	fei xin	94000
+愚	yu xin	94000
+您	ni xin	96000
+怹	ta xin	94000
+忒	yi xin	93000
+相	mu mu	96000
+想	xiang xin	96000
+泪	shui mu	96000
+灭	yi huo	96000
+灰	chang huo	94000
+灾	mian huo	95000
+炅	ri huo	94000
+熊	neng huo	95000
+照	zhao huo	94000
+煮	zhe huo	94000
+热	zhi huo	93000
+焚	lin huo	95000
+楚	lin pi	94000
+禁	lin shi	95000
+梦	lin xi	96000
+困	kou mu	95000
+囚	kou ren	95000
+因	kou da	95000
+国	kou yu	96000
+园	kou yuan	95000
+固	kou gu	95000
+团	kou cai	95000
+图	kou dong	94000
+圆	kou yuan	95000
+圈	kou juan	94000
+闲	men mu	95000
+问	men kou	96000
+闻	men er	96000
+闪	men ren	95000
+闷	men xin	95000
+闹	men shi	95000
+间	men ri	96000
+闭	men cai	95000
+闯	men ma	95000
+闰	men wang	94000
+阁	men ge	94000
+阅	men dui	94000
+阔	men huo	94000
+全	ren wang	95000
+企	ren zhi	95000
+会	ren yun	95000
+仝	ren gong	94000
+仨	ren sa	94000
+众	ren ren ren	98000
+伞	ren ba shi	90000
+坐	ren ren tu	94000
+巫	gong ren ren	93000
+夹	da ren ren	92000
+来	mi ren ren	90000
+杏	mu kou	95000
+呆	kou mu	95000
+困	kou mu	95000
+束	mu kou	94000
+东	qi xiao	88000
+枭	niao mu	94000
+李	mu zi	95000
+杰	mu huo	95000
+松	mu gong	95000
+柏	mu bai	95000
+梅	mu mei	95000
+桃	mu zhao	95000
+杨	mu yang	95000
+柳	mu mao	94000
+桐	mu tong	95000
+梓	mu xin	95000
+楠	mu nan	95000
+楷	mu jie	95000
+榕	mu rong	94000
+桦	mu hua	95000
+橙	mu deng	94000
+杜	mu tu	95000
+权	mu you	95000
+村	mu cun	95000
+板	mu fan	95000
+极	mu ji	95000
+枝	mu zhi	95000
+根	mu gen	95000
+格	mu ge	95000
+校	mu jiao	95000
+桥	mu qiao	95000
+楼	mu lou	95000
+模	mu mo	95000
+样	mu yang	95000
+机	mu ji	95000
+杆	mu gan	95000
+杉	mu shan	94000
+彬	lin shan	96000
+# 人名 / 地名 / 常见难读字
+旻	ri wen	95000
+昊	ri tian	96000
+晟	ri cheng	96000
+昱	ri li	95000
+晏	ri an	95000
+晁	ri zhao	94000
+曦	ri xi	95000
+晔	ri hua	95000
+烨	huo hua	96000
+煜	huo yu	96000
+炫	huo xuan	95000
+灿	huo shan	96000
+炯	huo jiong	94000
+烜	huo gen	93000
+煊	huo xuan	95000
+焓	huo han	94000
+熵	huo shang	95000
+炜	huo wei	95000
+炳	huo bing	95000
+焕	huo huan	95000
+炽	huo zhi	94000
+烁	huo le	94000
+炬	huo ju	94000
+焙	huo pei	93000
+煅	huo duan	93000
+熨	wei huo	93000
+沁	shui xin	96000
+汐	shui xi	95000
+沐	shui mu	96000
+沛	shui shi	94000
+泊	shui bai	95000
+泽	shui ze	94000
+洋	shui yang	95000
+江	shui gong	95000
+河	shui ke	95000
+湖	shui hu	95000
+海	shui mei	95000
+池	shui ye	95000
+沙	shui shao	95000
+法	shui qu	95000
+洗	shui xian	95000
+活	shui she	95000
+清	shui qing	95000
+油	shui you	95000
+汽	shui qi	95000
+泡	shui bao	95000
+波	shui pi	95000
+淡	shui yan	95000
+澜	shui lan	95000
+澈	shui che	94000
+瀚	shui han	95000
+灏	shui hao	95000
+溟	shui ming	94000
+漪	shui yi	94000
+澄	shui deng	94000
+澎	shui peng	94000
+湃	shui bai	94000
+珏	wang yu	96000
+珂	wang ke	95000
+琪	wang qi	95000
+琳	wang lin	96000
+瑜	wang yu	95000
+瑾	wang jin	95000
+璇	wang xuan	95000
+璐	wang lu	95000
+璞	wang pu	94000
+璨	wang can	94000
+玺	er yu	95000
+璧	pi yu	95000
+琼	wang jing	95000
+瑶	wang yao	95000
+瑞	wang duan	94000
+琦	wang qi	95000
+珊	wang ce	94000
+珍	wang zhen	94000
+珠	wang zhu	94000
+班	wang dao wang	94000
+琴	wang wang jin	95000
+瑟	wang wang bi	94000
+琵	wang wang bi	93000
+琶	wang wang ba	93000
+喆	ji ji	96000
+坤	tu shen	95000
+城	tu cheng	95000
+墨	hei tu	96000
+壁	pi tu	95000
+坪	tu ping	94000
+坦	tu dan	94000
+坡	tu pi	94000
+均	tu yun	94000
+块	tu guai	94000
+址	tu zhi	94000
+坏	tu bu	95000
+坊	tu fang	94000
+坑	tu kang	94000
+坝	tu bei	94000
+坚	jian tu	94000
+基	qi tu	94000
+堂	shang tu	94000
+塔	tu da	94000
+境	tu jing	94000
+增	tu ceng	94000
+岳	qiu shan	96000
+岩	shan shi	96000
+峰	shan feng	95000
+岚	shan feng	96000
+崎	shan qi	94000
+峻	shan qun	94000
+崇	shan zong	95000
+峭	shan xiao	94000
+峙	shan si	94000
+峡	shan jia	94000
+岭	shan ling	95000
+岸	shan chang gan	94000
+崩	shan peng	95000
+巅	shan dian	94000
+巍	shan wei	95000
+# 化学元素 & 科学用字
+汞	gong shui	96000
+硅	shi gui	96000
+碳	shi tan	96000
+磷	shi lin	96000
+硫	shi liu	96000
+硼	shi peng	95000
+碘	shi dian	95000
+砷	shi shen	95000
+砒	shi bi	95000
+硒	shi xi	95000
+碲	shi di	94000
+氮	qi yan	96000
+氧	qi yang	96000
+氢	qi jing	96000
+氯	qi lu	96000
+氨	qi an	96000
+氦	qi hai	95000
+氖	qi nai	95000
+氩	qi ya	95000
+氙	qi shan	95000
+氡	qi dong	95000
+氟	qi fu	95000
+溴	shui chou	95000
+钠	jin nei	95000
+钾	jin jia	95000
+钙	jin gai	95000
+镁	jin mei	95000
+铝	jin lv	95000
+锌	jin xin	95000
+铁	jin shi	95000
+铜	jin tong	95000
+银	jin gen	95000
+锡	jin yi	95000
+铅	jin yan	95000
+钢	jin gang	95000
+钛	jin tai	95000
+铬	jin ge	95000
+锰	jin meng	95000
+镍	jin nie	94000
+铂	jin bai	95000
+锂	jin li	95000
+铀	jin you	95000
+钴	jin gu	95000
+钨	jin wu	95000
+# 常见生僻 / 难写字 / 动物 / 工具 / 文化字
+饕	hao shi	95000
+餮	tian shi	95000
+魑	gui li	95000
+魅	gui wei	95000
+魍	gui wang	95000
+魉	gui liang	95000
+魃	gui ba	94000
+魈	gui xiao	94000
+耄	lao mao	96000
+耋	lao zhi	96000
+囧	jiong kou	94000
+訄	jiu yan	90000
+奣	tian ming	92000
+兲	wang ba	92000
+巭	gong fu	94000
+烎	kai huo	92000
+氼	shui ren	92000
+舙	she she	92000
+虤	hu hu	92000
+龙	you pie	85000
+凤	ji you	90000
+鸿	jiang niao	95000
+鹏	peng niao	95000
+鹤	he niao	95000
+鹰	yan niao	93000
+鸽	he niao	95000
+鸭	jia niao	95000
+鹅	wo niao	95000
+鸡	you niao	95000
+鹭	lu niao	95000
+鸳	yuan niao	94000
+鸯	yang niao	94000
+猫	quan miao	95000
+狗	quan gou	95000
+狼	quan liang	95000
+狐	quan gua	95000
+猴	quan hou	95000
+狮	quan shi	95000
+猪	quan zhe	95000
+狂	quan wang	95000
+独	quan chong	95000
+猛	quan meng	95000
+猜	quan qing	95000
+献	nan quan	95000
+状	pan quan	94000
+默	hei quan	95000
+伏	ren quan	95000
+突	xue quan	95000
+哭	kou kou quan	96000
+器	kou kou kou kou quan	96000
+吠	kou quan	95000
+臭	zi quan	95000
+笔	zhu mao	95000
+笑	zhu yao	95000
+笨	zhu ben	95000
+简	zhu jian	95000
+管	zhu guan	95000
+篮	zhu jian	94000
+筷	zhu kuai	95000
+符	zhu fu	95000
+第	zhu di	94000
+等	zhu si	95000
+答	zhu he	95000
+策	zhu ci	95000
+箱	zhu xiang	95000
+篇	zhu bian	94000
+花	cao hua	95000
+草	cao zao	95000
+苗	cao tian	95000
+苦	cao gu	95000
+若	cao you	94000
+英	cao yang	95000
+菜	cao cai	95000
+落	cao luo	94000
+药	cao yue	95000
+蓝	cao jian	94000
+苹	cao ping	95000
+芳	cao fang	95000
+芬	cao fen	95000
+芝	cao zhi	95000
+荷	cao he	95000
+莲	cao lian	95000
+菊	cao ju	95000
+# 简单笔画 (h=横 s=竖 p=撇 n=捺/点 z=折)
+一	h	95000
+丨	s	90000
+丿	p	90000
+丶	n	90000
+乙	z	90000
+二	h h	95000
+十	h s	95000
+厂	h p	94000
+匚	h z	92000
+卜	s n	94000
+人	p n	95000
+入	p n	92000
+八	p n	93000
+几	p z	94000
+儿	p z	93000
+匕	p z	92000
+力	z p	94000
+又	z n	94000
+刀	z p	94000
+乃	z p	92000
+丁	h z	94000
+七	h z	94000
+九	p z	94000
+了	z s	94000
+三	h h h	95000
+干	h h s	94000
+于	h h s	93000
+土	h s h	95000
+士	h s h	93000
+工	h s h	94000
+才	h s p	94000
+下	h s n	94000
+上	s h h	94000
+口	s z h	95000
+山	s z s	95000
+巾	s z s	93000
+千	p h s	94000
+川	p s s	94000
+个	p n s	94000
+夕	p z n	94000
+丸	p z n	93000
+久	p z n	93000
+凡	p z n	93000
+么	p z n	93000
+广	n h p	94000
+亡	n h z	94000
+门	n s z	94000
+丫	n n s	93000
+之	n z n	94000
+义	n p n	94000
+大	h p n	95000
+丈	h p n	92000
+与	h z h	94000
+万	h z p	94000
+寸	h s n	94000
+小	s p n	95000
+飞	z p n	94000
+习	z n h	94000
+马	z z h	94000
+子	z s h	94000
+女	z p h	95000
+乡	z z p	94000
+王	h h s h	95000
+天	h h p n	95000
+夫	h h p n	93000
+无	h h p z	94000
+元	h h p z	94000
+云	h h z n	94000
+开	h h p s	94000
+井	h h p s	93000
+木	h s p n	95000
+五	h s z h	95000
+不	h p s n	95000
+太	h p n n	94000
+犬	h p n n	93000
+区	h p n z	94000
+友	h p z n	94000
+尤	h p z n	93000
+切	h z z p	94000
+比	h z p z	94000
+瓦	h z z n	93000
+止	s h s h	94000
+少	s p n p	94000
+日	s z h h	95000
+中	s z h s	95000
+内	s z p n	94000
+水	z s p n	94000
+贝	s z p n	94000
+见	s z p z	94000
+手	p h h s	95000
+牛	p h h s	94000
+毛	p h h z	94000
+气	p h h z	94000
+长	p h z n	94000
+片	p s h z	93000
+斤	p p h s	94000
+爪	p p s n	93000
+父	p n p n	94000
+月	p z h h	95000
+风	p z p n	94000
+丹	p z n h	93000
+匀	p z n h	93000
+勿	p z p p	93000
+欠	p z p n	93000
+氏	p z h z	93000
+乌	p z z h	93000
+文	n h p n	94000
+方	n h z p	94000
+六	n h p n	94000
+火	n p p n	95000
+斗	n n h s	94000
+心	n z n n	95000
+户	n z h p	94000
+为	n p z n	94000
+尺	z h p n	94000
+巴	z s h z	94000
+丑	z s h h	93000
+双	z n z n	94000
+书	z z s n	94000
+办	z p n n	94000
+劝	z n z p	93000
+以	z n p n	94000
+允	z n p z	93000
+予	z n z s	93000
+正	h s h s h	95000
+玉	h h s h n	95000
+本	h s p n h	94000
+术	h s p n n	93000
+平	h n p h s	94000
+东	h z s p n	94000
+可	h s z h s	94000
+石	h p s z h	95000
+右	h p s z h	94000
+左	h p h s h	94000
+布	h p s z s	94000
+龙	h p z p n	94000
+甘	h s s h h	93000
+世	h s s h z	94000
+卡	s h h s n	94000
+北	s h h p z	94000
+占	s h s z h	94000
+业	s s n p h	94000
+目	s z h h h	95000
+田	s z h s h	95000
+由	s z h s h	94000
+甲	s z h h s	94000
+申	s z h h s	94000
+电	s z h h z	94000
+四	s z p z h	95000
+只	s z h p n	94000
+兄	s z h p z	94000
+另	s z h z p	94000
+生	p h h s h	95000
+失	p h h p n	94000
+禾	p h s p n	94000
+白	p s z h h	95000
+瓜	p p z n n	93000
+用	p z h h s	94000
+甩	p z h h z	93000
+鸟	p z n z h	94000
+包	p z z h z	94000
+句	p z s z h	94000
+主	n h h s h	95000
+立	n h n p h	95000
+市	n h s z s	94000
+半	n p h h s	94000
+必	n z p n n	94000
+头	n n h p n	94000
+汉	n n h z n	94000
+永	n z z p n	94000
+边	z p n z n	94000
+发	z p z n n	94000
+圣	z n h s h	94000
+民	z h z h z	94000
+出	z s s z s	95000
+母	z z n h n	94000
+奶	z p h z p	94000
+加	z p s z h	94000
+功	h s h z p	94000
+台	z n s z h	94000
+籴	ru mi	95000
+粜	chu mi	95000
+旮	jiu ri	95000
+旯	ri jiu	95000
+凹	s z z h s	93000
+凸	s h s z h	93000
