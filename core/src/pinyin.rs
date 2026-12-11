@@ -9,6 +9,8 @@ pub enum SegmentKind {
     Prefix,
     /// 声母简拼（如 "z" -> zhong/zai/...，"zh" -> zhong/zhe/...）
     Initial,
+    /// 常见拼写手误/变体纠错（如相邻字母敲反 "zhogn"->"zhong"、"xioa"->"xiao"，或 jv->ju）
+    Typo,
 }
 
 /// 切分图中的一条音节边（对应原始 chunk 内的字节区间）
@@ -16,8 +18,91 @@ pub enum SegmentKind {
 pub struct SyllableEdge<'a> {
     pub start: usize,
     pub end: usize,
+    /// 原始输入切片
     pub text: &'a str,
+    /// 归一化/纠错后的目标音节文本（Exact/Prefix/Initial 时等于 text，Typo 时为目标音节）
+    pub resolved: &'a str,
     pub kind: SegmentKind,
+}
+
+/// 模糊音配置（支持位掩码控制）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FuzzyConfig {
+    pub zh_z: bool,
+    pub ch_c: bool,
+    pub sh_s: bool,
+    pub an_ang: bool,
+    pub en_eng: bool,
+    pub in_ing: bool,
+    pub ian_iang: bool,
+    pub uan_uang: bool,
+    pub n_l: bool,
+    pub f_h: bool,
+    pub r_l: bool,
+}
+
+impl Default for FuzzyConfig {
+    fn default() -> Self {
+        Self {
+            zh_z: true,
+            ch_c: true,
+            sh_s: true,
+            an_ang: true,
+            en_eng: true,
+            in_ing: true,
+            ian_iang: true,
+            uan_uang: true,
+            n_l: false,
+            f_h: false,
+            r_l: false,
+        }
+    }
+}
+
+impl FuzzyConfig {
+    pub const FLAG_ZH_Z: u32 = 1 << 0;
+    pub const FLAG_CH_C: u32 = 1 << 1;
+    pub const FLAG_SH_S: u32 = 1 << 2;
+    pub const FLAG_AN_ANG: u32 = 1 << 3;
+    pub const FLAG_EN_ENG: u32 = 1 << 4;
+    pub const FLAG_IN_ING: u32 = 1 << 5;
+    pub const FLAG_IAN_IANG: u32 = 1 << 6;
+    pub const FLAG_UAN_UANG: u32 = 1 << 7;
+    pub const FLAG_N_L: u32 = 1 << 8;
+    pub const FLAG_F_H: u32 = 1 << 9;
+    pub const FLAG_R_L: u32 = 1 << 10;
+
+    pub fn from_flags(flags: u32) -> Self {
+        Self {
+            zh_z: flags & Self::FLAG_ZH_Z != 0,
+            ch_c: flags & Self::FLAG_CH_C != 0,
+            sh_s: flags & Self::FLAG_SH_S != 0,
+            an_ang: flags & Self::FLAG_AN_ANG != 0,
+            en_eng: flags & Self::FLAG_EN_ENG != 0,
+            in_ing: flags & Self::FLAG_IN_ING != 0,
+            ian_iang: flags & Self::FLAG_IAN_IANG != 0,
+            uan_uang: flags & Self::FLAG_UAN_UANG != 0,
+            n_l: flags & Self::FLAG_N_L != 0,
+            f_h: flags & Self::FLAG_F_H != 0,
+            r_l: flags & Self::FLAG_R_L != 0,
+        }
+    }
+
+    pub fn to_flags(self) -> u32 {
+        let mut f = 0u32;
+        if self.zh_z { f |= Self::FLAG_ZH_Z; }
+        if self.ch_c { f |= Self::FLAG_CH_C; }
+        if self.sh_s { f |= Self::FLAG_SH_S; }
+        if self.an_ang { f |= Self::FLAG_AN_ANG; }
+        if self.en_eng { f |= Self::FLAG_EN_ENG; }
+        if self.in_ing { f |= Self::FLAG_IN_ING; }
+        if self.ian_iang { f |= Self::FLAG_IAN_IANG; }
+        if self.uan_uang { f |= Self::FLAG_UAN_UANG; }
+        if self.n_l { f |= Self::FLAG_N_L; }
+        if self.f_h { f |= Self::FLAG_F_H; }
+        if self.r_l { f |= Self::FLAG_R_L; }
+        f
+    }
 }
 
 /// 标准普通话合法无调全拼单音节集合（含常用复韵母及 er/o/a/e 等零声母音节）
@@ -52,6 +137,34 @@ pub fn is_valid_syllable(s: &str) -> bool {
     VALID_SYLLABLES.binary_search(&s).is_ok()
 }
 
+/// 若为合法全拼单音节，返回静态生命周期切片引用
+pub fn find_valid_syllable(s: &str) -> Option<&'static str> {
+    VALID_SYLLABLES.binary_search(&s).ok().map(|idx| VALID_SYLLABLES[idx])
+}
+
+/// 常见 v/u 习惯别名（j/q/x/y 后输入 v 代替 u）
+pub fn resolve_alias_syllable(s: &str) -> Option<&'static str> {
+    match s {
+        "jv" => Some("ju"),
+        "jve" => Some("jue"),
+        "jvan" => Some("juan"),
+        "jvn" => Some("jun"),
+        "qv" => Some("qu"),
+        "qve" => Some("que"),
+        "qvan" => Some("quan"),
+        "qvn" => Some("qun"),
+        "xv" => Some("xu"),
+        "xve" => Some("xue"),
+        "xvan" => Some("xuan"),
+        "xvn" => Some("xun"),
+        "yv" => Some("yu"),
+        "yve" => Some("yue"),
+        "yvan" => Some("yuan"),
+        "yvn" => Some("yun"),
+        _ => None,
+    }
+}
+
 /// 将输入拼写中的 `nue`/`lue`（及 `ü` 变体）归一化为词库统一键 `nve`/`lve`/`nv`/`lv`
 pub fn canonicalize_syllable(syl: &str) -> &str {
     match syl {
@@ -59,8 +172,111 @@ pub fn canonicalize_syllable(syl: &str) -> &str {
         "lue" | "lüe" => "lve",
         "nü" => "nv",
         "lü" => "lv",
-        _ => syl,
+        _ => resolve_alias_syllable(syl).unwrap_or(syl),
     }
+}
+
+/// 返回单音节的模糊音等价候选列表（不含自身，已验证为合法音节）
+pub fn fuzzy_syllable_variants(syl: &str, cfg: &FuzzyConfig) -> Vec<&'static str> {
+    let mut initial_forms: [&str; 2] = [syl, ""];
+    let mut init_count = 1usize;
+
+    // 声母模糊替换（生成替换声母后的临时字符串需要堆分配，先用栈上拼装或小 String）
+    let mut swapped_init: Option<String> = None;
+    if cfg.zh_z && syl.starts_with("zh") {
+        swapped_init = Some(format!("z{}", &syl[2..]));
+    } else if cfg.zh_z && syl.starts_with('z') && !syl.starts_with("zh") {
+        swapped_init = Some(format!("zh{}", &syl[1..]));
+    } else if cfg.ch_c && syl.starts_with("ch") {
+        swapped_init = Some(format!("c{}", &syl[2..]));
+    } else if cfg.ch_c && syl.starts_with('c') && !syl.starts_with("ch") {
+        swapped_init = Some(format!("ch{}", &syl[1..]));
+    } else if cfg.sh_s && syl.starts_with("sh") {
+        swapped_init = Some(format!("s{}", &syl[2..]));
+    } else if cfg.sh_s && syl.starts_with('s') && !syl.starts_with("sh") {
+        swapped_init = Some(format!("sh{}", &syl[1..]));
+    } else if cfg.n_l && syl.starts_with('n') {
+        swapped_init = Some(format!("l{}", &syl[1..]));
+    } else if cfg.n_l && syl.starts_with('l') {
+        swapped_init = Some(format!("n{}", &syl[1..]));
+    } else if cfg.f_h && syl.starts_with('f') {
+        swapped_init = Some(format!("h{}", &syl[1..]));
+    } else if cfg.f_h && syl.starts_with('h') {
+        swapped_init = Some(format!("f{}", &syl[1..]));
+    } else if cfg.r_l && syl.starts_with('r') {
+        swapped_init = Some(format!("l{}", &syl[1..]));
+    } else if cfg.r_l && syl.starts_with('l') {
+        swapped_init = Some(format!("r{}", &syl[1..]));
+    }
+
+    if let Some(ref s) = swapped_init {
+        initial_forms[1] = s.as_str();
+        init_count = 2;
+    }
+
+    let mut out: Vec<&'static str> = Vec::with_capacity(4);
+    let mut push_valid = |cand: &str| {
+        if cand != syl {
+            if let Some(valid) = find_valid_syllable(cand) {
+                if !out.contains(&valid) {
+                    out.push(valid);
+                }
+            }
+        }
+    };
+
+    for base in &initial_forms[..init_count] {
+        push_valid(base);
+        if cfg.ian_iang && base.ends_with("iang") {
+            push_valid(&format!("{}ian", &base[..base.len() - 4]));
+        } else if cfg.ian_iang && base.ends_with("ian") {
+            push_valid(&format!("{}iang", &base[..base.len() - 3]));
+        } else if cfg.uan_uang && base.ends_with("uang") {
+            push_valid(&format!("{}uan", &base[..base.len() - 4]));
+        } else if cfg.uan_uang && base.ends_with("uan") {
+            push_valid(&format!("{}uang", &base[..base.len() - 3]));
+        } else if cfg.an_ang && base.ends_with("ang") && !base.ends_with("iang") && !base.ends_with("uang") {
+            push_valid(&format!("{}an", &base[..base.len() - 3]));
+        } else if cfg.an_ang && base.ends_with("an") && !base.ends_with("ian") && !base.ends_with("uan") {
+            push_valid(&format!("{}ang", &base[..base.len() - 2]));
+        } else if cfg.en_eng && base.ends_with("eng") {
+            push_valid(&format!("{}en", &base[..base.len() - 3]));
+        } else if cfg.en_eng && base.ends_with("en") {
+            push_valid(&format!("{}eng", &base[..base.len() - 2]));
+        } else if cfg.in_ing && base.ends_with("ing") {
+            push_valid(&format!("{}in", &base[..base.len() - 3]));
+        } else if cfg.in_ing && base.ends_with("in") {
+            push_valid(&format!("{}ing", &base[..base.len() - 2]));
+        }
+    }
+
+    out
+}
+
+/// 识别相邻字母敲反的单音节手误（如 "zhogn"->"zhong", "xioa"->"xiao", "mne"->"men", "tina"->"tian"）
+pub fn find_typo_syllables(slice: &str) -> Vec<&'static str> {
+    let len = slice.len();
+    if !(3..=6).contains(&len) || !slice.is_ascii() || is_valid_syllable(slice) {
+        return Vec::new();
+    }
+    let bytes = slice.as_bytes();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 6];
+    for i in 0..(len - 1) {
+        if bytes[i] == bytes[i + 1] {
+            continue;
+        }
+        buf[..len].copy_from_slice(bytes);
+        buf.swap(i, i + 1);
+        if let Ok(swapped) = std::str::from_utf8(&buf[..len]) {
+            if let Some(valid) = find_valid_syllable(swapped) {
+                if !out.contains(&valid) {
+                    out.push(valid);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 判断字符串是否为某合法音节的真前缀（或本身就是合法音节）
@@ -147,30 +363,60 @@ pub fn build_dag_with_boundaries<'a>(
             }
             let slice = &letters[start..end];
 
-            if is_valid_syllable(slice) {
+            let mut emitted_prefix = false;
+            if let Some(valid) = find_valid_syllable(slice) {
                 adj[start].push(SyllableEdge {
                     start,
                     end,
                     text: slice,
+                    resolved: valid,
+                    kind: SegmentKind::Exact,
+                });
+            } else if let Some(alias) = resolve_alias_syllable(slice) {
+                adj[start].push(SyllableEdge {
+                    start,
+                    end,
+                    text: slice,
+                    resolved: alias,
                     kind: SegmentKind::Exact,
                 });
             } else if allow_tail_prefix && end == n && is_syllable_prefix(slice) {
+                emitted_prefix = true;
                 adj[start].push(SyllableEdge {
                     start,
                     end,
                     text: slice,
+                    resolved: slice,
                     kind: SegmentKind::Prefix,
                 });
             }
 
-            // 声母简拼边（仅在非完整音节或单字母时补充，支持 zg / xxpy / nh 等简拼）
-            if len <= 2 && is_valid_initial(slice) && !is_valid_syllable(slice) {
+            // 声母简拼边（支持 zg / xxpy / nh / xiaoxpy 等简拼与混拼；若末尾已发 Prefix 则不重复发相同 Initial）
+            if !emitted_prefix && len <= 2 && is_valid_initial(slice) && !is_valid_syllable(slice) {
                 adj[start].push(SyllableEdge {
                     start,
                     end,
                     text: slice,
+                    resolved: slice,
                     kind: SegmentKind::Initial,
                 });
+            }
+
+            // 相邻字母敲反纠错（不覆盖合法音节与光标末尾未打完的音节前缀）
+            if len >= 3
+                && !is_valid_syllable(slice)
+                && resolve_alias_syllable(slice).is_none()
+                && !(allow_tail_prefix && end == n && is_syllable_prefix(slice))
+            {
+                for target in find_typo_syllables(slice) {
+                    adj[start].push(SyllableEdge {
+                        start,
+                        end,
+                        text: slice,
+                        resolved: target,
+                        kind: SegmentKind::Typo,
+                    });
+                }
             }
         }
     }
@@ -216,5 +462,25 @@ mod tests {
         assert!(starts.contains(&"chan"));
         assert!(starts.contains(&"cha"));
         assert!(starts.contains(&"ch"));
+    }
+
+    #[test]
+    fn generates_fuzzy_and_typo_variants() {
+        let cfg = FuzzyConfig::default();
+        assert!(fuzzy_syllable_variants("si", &cfg).contains(&"shi"));
+        assert!(fuzzy_syllable_variants("zong", &cfg).contains(&"zhong"));
+        assert!(fuzzy_syllable_variants("min", &cfg).contains(&"ming"));
+        assert!(fuzzy_syllable_variants("jing", &cfg).contains(&"jin"));
+        assert!(!fuzzy_syllable_variants("ni", &cfg).contains(&"li"));
+
+        let mut nl_cfg = cfg;
+        nl_cfg.n_l = true;
+        assert!(fuzzy_syllable_variants("ni", &nl_cfg).contains(&"li"));
+
+        assert!(find_typo_syllables("zhogn").contains(&"zhong"));
+        assert!(find_typo_syllables("xioa").contains(&"xiao"));
+        assert!(find_typo_syllables("tina").contains(&"tian"));
+        assert!(find_typo_syllables("jnig").contains(&"jing"));
+        assert!(find_typo_syllables("xiao").is_empty());
     }
 }

@@ -164,6 +164,17 @@ pub unsafe extern "C" fn xx_engine_select_candidate(
     state_to_c_json(&state)
 }
 
+/// 设置模糊音位掩码开关
+///
+/// # Safety
+/// `engine` 必须有效。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_set_fuzzy_flags(engine: *mut PinyinEngine, flags: u32) {
+    if !engine.is_null() {
+        (*engine).set_fuzzy_config(crate::pinyin::FuzzyConfig::from_flags(flags));
+    }
+}
+
 /// 释放由本库返回的 C 字符串
 ///
 /// # Safety
@@ -261,6 +272,31 @@ mod tests {
             let json = CStr::from_ptr(commit_ptr).to_str().unwrap().to_string();
             xx_string_free(commit_ptr);
             assert!(json.contains("\"committed_text\":\"你好\""));
+
+            // 验证全词库下的混输/模糊音/纠错/长句
+            for (input, expected) in [
+                ("woyongpythonxiedaima", "我用Python写代码"),
+                ("sijian", "时间"),
+                ("beijnig", "北京"),
+                ("jintiantianqizhenhao", "今天天气真好"),
+            ] {
+                xx_engine_reset(engine);
+                for ch in input.chars() {
+                    let ptr = xx_engine_process_key(engine, XX_KEY_CHAR, ch as u32);
+                    xx_string_free(ptr);
+                }
+                let st_ptr = xx_engine_state_json(engine);
+                let st_json = CStr::from_ptr(st_ptr).to_str().unwrap().to_string();
+                xx_string_free(st_ptr);
+                assert!(
+                    st_json.contains(expected),
+                    "expected `{expected}` for `{input}`, got: {st_json}"
+                );
+            }
+
+            // 验证模糊音位掩码设置可安全调用
+            xx_engine_set_fuzzy_flags(engine, 0);
+            xx_engine_reset(engine);
 
             xx_engine_free(engine);
         }

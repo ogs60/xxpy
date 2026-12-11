@@ -47,6 +47,9 @@ void xx_engine_set_page_size(XxEngine* engine, uint32_t page_size);
 /* 按当前页内 0-based 索引直接选词，返回 UTF-8 JSON（需用 xx_string_free 释放） */
 char* xx_engine_select_candidate(XxEngine* engine, uint32_t index);
 
+/* 配置模糊音开关位掩码（bit0..bit10 对应 zh/z, ch/c, sh/s, an/ang, en/eng, in/ing, ian/iang, uan/uang, n/l, f/h, r/l） */
+void xx_engine_set_fuzzy_flags(XxEngine* engine, uint32_t flags);
+
 /* 释放由本库分配的 C 字符串 */
 void xx_string_free(char* s);
 

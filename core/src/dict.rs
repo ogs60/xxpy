@@ -9,6 +9,10 @@ use crate::pinyin::{canonicalize_syllable, syllable_initial_char};
 
 /// 默认内置基础词库
 const STARTER_DICT_TSV: &str = include_str!("../dicts/starter.tsv");
+/// 默认内置高频英文混输词表
+const ENGLISH_DICT_TSV: &str = include_str!("../dicts/english.tsv");
+/// 默认内置高频中文二元搭配表
+const BIGRAMS_TSV: &str = include_str!("../dicts/bigrams.tsv");
 
 /// 单个词条
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +20,13 @@ pub struct DictEntry {
     pub word: String,
     pub pinyin: String,
     pub syllable_count: usize,
+    pub freq: u32,
+}
+
+/// 英文混输词条
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnglishEntry {
+    pub word: String,
     pub freq: u32,
 }
 
@@ -42,15 +53,21 @@ pub struct Dictionary {
     assoc_map: HashMap<String, Vec<AssocEntry>>,
     /// 用户连续上屏上下文二元联想，如 "晓璇" -> ["你好", ...]
     user_next_map: HashMap<String, Vec<AssocEntry>>,
+    /// 英文混输词典（Key 为小写形式）
+    english_map: HashMap<String, Vec<EnglishEntry>>,
+    /// 紧凑二元转移权重表（Key 为 FNV-1a(prev, next)，用于 Viterbi 整句搭配评分）
+    bigram_map: HashMap<u64, u32>,
     /// 用户记录递增序号，保证最近使用优先
     user_seq: u32,
 }
 
 impl Dictionary {
-    /// 创建并加载内置默认词库
+    /// 创建并加载内置默认词库（含基础汉字、英文混输词表与高频二元搭配）
     pub fn with_starter_dict() -> Self {
         let mut dict = Self::default();
         dict.load_tsv_str(STARTER_DICT_TSV);
+        dict.load_english_str(ENGLISH_DICT_TSV);
+        dict.load_bigrams_str(BIGRAMS_TSV);
         dict
     }
 
@@ -114,20 +131,36 @@ impl Dictionary {
             }
         }
 
-        // 从高频多字词构建前缀联想索引（例如 "今天天气" -> "今天" 联想 "天气"）
+        // 从高频多字词构建前缀联想索引与二元搭配得分（例如 "今天天气" -> "今天" -> "天气"）
         if syllable_count >= 2 && freq >= 500 {
-            let chars: Vec<char> = word.chars().collect();
-            if chars.len() == syllable_count {
+            let mut char_bounds: [usize; 8] = [0; 8];
+            let mut char_count = 0usize;
+            for (idx, _) in word.char_indices() {
+                if char_count < 8 {
+                    char_bounds[char_count] = idx;
+                }
+                char_count += 1;
+            }
+            if char_count == syllable_count && char_count <= 7 {
                 for split in [1usize, 2usize] {
-                    if chars.len() > split {
-                        let prefix: String = chars[..split].iter().collect();
-                        let suffix: String = chars[split..].iter().collect();
+                    if char_count > split {
+                        let byte_split = char_bounds[split];
+                        let prefix = word[..byte_split].to_string();
+                        let suffix = word[byte_split..].to_string();
                         let suffix_pinyin = syllables[split..].join(" ");
                         self.assoc_map.entry(prefix).or_default().push(AssocEntry {
                             word: suffix,
                             pinyin: suffix_pinyin,
                             freq,
                         });
+                    }
+                }
+                if char_count >= 3 && freq >= 1_000 {
+                    for split in [1usize, 2usize, 3usize] {
+                        if char_count > split {
+                            let byte_split = char_bounds[split];
+                            self.insert_bigram(&word[..byte_split], &word[byte_split..], freq);
+                        }
                     }
                 }
             }
@@ -313,6 +346,97 @@ impl Dictionary {
         out
     }
 
+    /// 加载英文混输词表（`单词\t词频`）
+    pub fn load_english_str(&mut self, content: &str) -> usize {
+        let mut count = 0;
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split('\t');
+            let Some(word) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let freq: u32 = parts
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(50_000);
+            let key = word.to_ascii_lowercase();
+            let bucket = self.english_map.entry(key).or_default();
+            if let Some(existing) = bucket.iter_mut().find(|e| e.word == word) {
+                existing.freq = existing.freq.max(freq);
+            } else {
+                bucket.push(EnglishEntry {
+                    word: word.to_string(),
+                    freq,
+                });
+            }
+            count += 1;
+        }
+        for bucket in self.english_map.values_mut() {
+            bucket.sort_by(|a, b| b.freq.cmp(&a.freq).then_with(|| a.word.cmp(&b.word)));
+        }
+        count
+    }
+
+    /// 加载二元搭配权重表（`前词\t后词\t权重`）
+    pub fn load_bigrams_str(&mut self, content: &str) -> usize {
+        let mut count = 0;
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split('\t');
+            let Some(prev) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(next) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let weight: u32 = parts
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(50_000);
+            self.insert_bigram(prev, next, weight);
+            count += 1;
+        }
+        count
+    }
+
+    fn insert_bigram(&mut self, prev: &str, next: &str, weight: u32) {
+        if prev.is_empty() || next.is_empty() {
+            return;
+        }
+        let h = bigram_hash(prev, next);
+        let entry = self.bigram_map.entry(h).or_insert(0);
+        if weight > *entry {
+            *entry = weight;
+        }
+    }
+
+    /// 计算 `prev_word -> curr_word` 的上下文转移加分（用户习惯最高优先，其次二元搭配库）
+    pub fn bigram_score(&self, prev_word: &str, curr_word: &str) -> i64 {
+        if prev_word.is_empty() || curr_word.is_empty() {
+            return 0;
+        }
+        if let Some(u) = self.user_next_map.get(prev_word) {
+            if u.iter().any(|e| e.word == curr_word) {
+                return 42_000;
+            }
+        }
+        if let Some(&weight) = self.bigram_map.get(&bigram_hash(prev_word, curr_word)) {
+            return ((weight.max(1) as f64).ln() * 2_200.0) as i64;
+        }
+        0
+    }
+
+    /// 精确查询英文混输词条（按小写键匹配）
+    pub fn lookup_english(&self, lower: &str) -> &[EnglishEntry] {
+        self.english_map.get(lower).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// 精准查询完整拼音串（优先返回用户历史记录，再去重追加静态词库）
     pub fn lookup_exact(&self, pinyin_key: &str) -> Vec<DictEntry> {
         let key = canonicalize_lookup_key(pinyin_key);
@@ -325,6 +449,30 @@ impl Dictionary {
     /// 查询声母简拼（优先返回用户历史记录，再去重追加静态词库）
     pub fn lookup_initials(&self, initials: &str) -> Vec<DictEntry> {
         merge_buckets(self.user_initial.get(initials), self.initial_map.get(initials))
+    }
+
+    /// 按引用遍历声母简拼桶并过滤匹配项（避免混拼查询时无谓克隆整个桶）
+    pub fn lookup_initials_matching<F>(&self, initials: &str, mut predicate: F) -> Vec<DictEntry>
+    where
+        F: FnMut(&DictEntry) -> bool,
+    {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(u) = self.user_initial.get(initials) {
+            for entry in u {
+                if predicate(entry) && seen.insert(entry.word.as_str()) {
+                    out.push(entry.clone());
+                }
+            }
+        }
+        if let Some(b) = self.initial_map.get(initials) {
+            for entry in b {
+                if predicate(entry) && seen.insert(entry.word.as_str()) {
+                    out.push(entry.clone());
+                }
+            }
+        }
+        out
     }
 
     /// 返回当前已索引的精准词条总数
@@ -345,8 +493,8 @@ impl Dictionary {
                 bucket.sort_by(|a, b| a.word.cmp(&b.word).then_with(|| b.freq.cmp(&a.freq)));
                 bucket.dedup_by(|a, b| a.word == b.word);
                 bucket.sort_by(|a, b| b.freq.cmp(&a.freq).then_with(|| a.word.cmp(&b.word)));
-                if bucket.len() > 50 {
-                    bucket.truncate(50);
+                if bucket.len() > 120 {
+                    bucket.truncate(120);
                 }
             }
         }
@@ -361,6 +509,21 @@ impl Dictionary {
             }
         }
     }
+}
+
+fn bigram_hash(prev: &str, next: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in prev.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= 0xff;
+    h = h.wrapping_mul(0x100000001b3);
+    for &b in next.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 fn merge_buckets(

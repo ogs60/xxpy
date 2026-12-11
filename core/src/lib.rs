@@ -5,5 +5,6 @@ pub mod engine;
 pub mod ffi;
 pub mod pinyin;
 
-pub use dict::{AssocEntry, DictEntry, Dictionary};
+pub use dict::{AssocEntry, DictEntry, Dictionary, EnglishEntry};
 pub use engine::{Candidate, EngineConfig, InputState, KeyEvent, PinyinEngine};
+pub use pinyin::FuzzyConfig;

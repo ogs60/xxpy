@@ -1,11 +1,13 @@
 //! 输入法引擎：音节路径展开 + Viterbi 整句组词 + 会话状态机
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::dict::{AssocEntry, DictEntry, Dictionary};
 use crate::pinyin::{
-    build_dag_with_boundaries, matching_syllables, syllable_initial_char, SegmentKind, SyllableEdge,
+    build_dag_with_boundaries, canonicalize_syllable, fuzzy_syllable_variants, matching_syllables,
+    syllable_initial_char, FuzzyConfig, SegmentKind, SyllableEdge,
 };
 
 /// 输入按键事件（跨平台统一抽象）
@@ -78,6 +80,7 @@ pub struct InputState {
 pub struct EngineConfig {
     pub page_size: usize,
     pub max_candidates: usize,
+    pub fuzzy: FuzzyConfig,
 }
 
 impl Default for EngineConfig {
@@ -85,6 +88,7 @@ impl Default for EngineConfig {
         Self {
             page_size: 5,
             max_candidates: 120,
+            fuzzy: FuzzyConfig::default(),
         }
     }
 }
@@ -169,6 +173,14 @@ impl PinyinEngine {
         self.config.page_size = page_size.clamp(1, self.config.max_candidates);
         self.page = 0;
         self.highlighted_in_page = 0;
+    }
+
+    /// 更新模糊音配置并在当前输入态生效
+    pub fn set_fuzzy_config(&mut self, fuzzy: FuzzyConfig) {
+        self.config.fuzzy = fuzzy;
+        if !self.raw_input.is_empty() {
+            self.recompute();
+        }
     }
 
     /// 按当前页内索引（0-based）直接选词（支持任意页大小，不受数字键 1..9 限制）
@@ -597,7 +609,7 @@ impl PinyinEngine {
             }
         }
 
-        // 1. 整句 Viterbi 最优拼接作为首候选
+        // 1. 整句 K-best Viterbi 最优拼接作为首候选
         if !sol.best_text.is_empty() && seen.insert(sol.best_text.clone()) {
             results.push(Candidate {
                 text: sol.best_text.clone(),
@@ -605,6 +617,29 @@ impl PinyinEngine {
                 annotation: String::new(),
             });
             spans.push(total_letters);
+        }
+
+        // 日期 / 时间 / 星期动态快捷输入（紧随首选中文词之后）
+        for dt_cand in datetime_candidates(&letters) {
+            if seen.insert(dt_cand.text.clone()) {
+                results.push(dt_cand);
+                spans.push(total_letters);
+            }
+        }
+
+        // 备选整句组合（当输入构成多段句子且存在不同高质量切分/同音句时展示）
+        for (alt_text, alt_pinyin) in sol.alt_sentences {
+            if results.len() >= self.config.max_candidates {
+                break;
+            }
+            if seen.insert(alt_text.clone()) {
+                results.push(Candidate {
+                    text: alt_text,
+                    pinyin: alt_pinyin,
+                    annotation: String::new(),
+                });
+                spans.push(total_letters);
+            }
         }
 
         // 单字母输入时把上下文联想词紧随首字之后展示（不覆盖常见单字如"天/他"）
@@ -640,7 +675,7 @@ impl PinyinEngine {
             }
         }
 
-        // 2. 补充词典直查候选（包含多字词、单字及简拼候选），并在前几项后插入长词补全联想
+        // 2. 补充词典直查候选（包含多字词、单字、英文及混拼候选），并在前几项后插入长词补全联想
         let mut extra_inserted = 0usize;
         for (cand, span_end) in sol.extra_candidates {
             if results.len() >= self.config.max_candidates {
@@ -680,58 +715,79 @@ impl PinyinEngine {
         (preedit, results, spans)
     }
 
-    /// 对剥离 `'` 后的字母序列运行带边界约束的 Viterbi 动态规划组词
+    /// 对剥离 `'` 后的字母序列运行带上下文 Bigram 评分的 K-Best Beam Viterbi 组词
     fn solve_letters(&self, chunk: &str, forced_boundaries: &[bool]) -> ChunkSolution {
+        const BEAM_WIDTH: usize = 4;
         let n = chunk.len();
         let dag = build_dag_with_boundaries(chunk, forced_boundaries, true);
 
         #[derive(Clone)]
         struct DpNode {
             score: i64,
-            prev: usize,
             text: String,
             pinyin: String,
             syllables: Vec<String>,
+            last_word: String,
+            segment_count: usize,
         }
 
-        let mut dp: Vec<Option<DpNode>> = vec![None; n + 1];
-        dp[0] = Some(DpNode {
+        fn push_beam(beam: &mut Vec<DpNode>, cand: DpNode) {
+            if let Some(existing) = beam.iter_mut().find(|n| n.text == cand.text) {
+                if cand.score > existing.score {
+                    *existing = cand;
+                    beam.sort_by(|a, b| b.score.cmp(&a.score));
+                }
+                return;
+            }
+            if beam.len() < BEAM_WIDTH {
+                beam.push(cand);
+                beam.sort_by(|a, b| b.score.cmp(&a.score));
+            } else if cand.score > beam[BEAM_WIDTH - 1].score {
+                beam[BEAM_WIDTH - 1] = cand;
+                beam.sort_by(|a, b| b.score.cmp(&a.score));
+            }
+        }
+
+        let mut dp: Vec<Vec<DpNode>> = vec![Vec::new(); n + 1];
+        dp[0].push(DpNode {
             score: 0,
-            prev: 0,
             text: String::new(),
             pinyin: String::new(),
             syllables: Vec::new(),
+            last_word: self.last_committed_word.clone().unwrap_or_default(),
+            segment_count: 0,
         });
 
-        let mut scored_extra: Vec<(bool, bool, usize, usize, u32, Candidate)> = Vec::new();
+        // (is_full_match, match_tier, end, Reverse(syl_count), word_chars, freq, Candidate)
+        let mut scored_extra: Vec<(bool, u8, usize, Reverse<usize>, usize, u32, Candidate)> = Vec::new();
 
         for start in 0..n {
-            let Some(base_score) = dp[start].as_ref().map(|d| d.score) else {
+            if dp[start].is_empty() {
                 continue;
-            };
+            }
+            let prev_states = dp[start].clone();
 
-            // 收集从 start 出发、最多 4 个音节的连续词组路径，并查词库打分
-            let paths = collect_syllable_paths(&dag, start, 4);
+            // 收集从 start 出发的音节路径（全拼最长 7 音节，含简拼/纠错/前缀最长 4 音节）
+            let paths = collect_syllable_paths(&dag, start, 7);
             let mut matched_any_from_start = false;
 
             for path in paths {
                 let end = path.end;
                 let syl_strs: Vec<String> = path.edges.iter().map(|e| e.text.to_string()).collect();
 
-                // 根据路径边类型查找词典候选
                 let entries = self.lookup_path_entries(&path.edges);
                 if entries.is_empty() {
                     continue;
                 }
                 matched_any_from_start = true;
 
-                // 计算音节切分奖励/惩罚：单音节越完整紧凑（len^2）得分越高，避免 "xian" 被误拆为 "xi'an"
+                // 计算音节切分紧凑度：单音节越完整紧凑（len^2）得分越高，避免 "xian" 被误拆为 "xi'an"
                 let exact_compactness: i64 = path
                     .edges
                     .iter()
-                    .filter(|e| e.kind == SegmentKind::Exact)
+                    .filter(|e| matches!(e.kind, SegmentKind::Exact | SegmentKind::Typo))
                     .map(|e| {
-                        let l = e.text.len() as i64;
+                        let l = e.resolved.len() as i64;
                         l * l * 4_500
                     })
                     .sum();
@@ -743,26 +799,32 @@ impl PinyinEngine {
                         SegmentKind::Exact => 0,
                         SegmentKind::Prefix => -25_000,
                         SegmentKind::Initial => -45_000,
+                        SegmentKind::Typo => -42_000,
                     })
                     .sum();
 
-                // 如果是整块完全匹配或从起点出发的词条，全部放入候选补充列表
                 if start == 0 {
                     let is_full_match = end == n;
-                    let is_all_exact = path.edges.iter().all(|e| e.kind == SegmentKind::Exact);
                     let syl_count = path.edges.len();
                     let take_limit = if is_full_match { 80 } else { 8 };
-                    for entry in entries.iter().take(take_limit) {
+                    for (entry, fuzzy_pen, match_tier) in entries.iter().take(take_limit) {
+                        let word_chars = entry.word.chars().count();
+                        let (eff_tier, eff_freq) = if *fuzzy_pen < 0 && syl_count >= 2 {
+                            (3u8, (entry.freq / 16).max(1))
+                        } else {
+                            (*match_tier, entry.freq)
+                        };
                         scored_extra.push((
                             is_full_match,
-                            is_all_exact,
+                            eff_tier,
                             end,
-                            syl_count,
-                            entry.freq,
+                            Reverse(syl_count),
+                            word_chars,
+                            eff_freq,
                             Candidate {
                                 text: entry.word.clone(),
                                 pinyin: entry.pinyin.clone(),
-                                annotation: if is_full_match && !is_all_exact {
+                                annotation: if is_full_match && (*match_tier < 3 || *fuzzy_pen < 0) {
                                     entry.pinyin.clone()
                                 } else {
                                     String::new()
@@ -772,110 +834,248 @@ impl PinyinEngine {
                     }
                 }
 
-                // 取最高分条目更新 DP（优先完整紧凑音节、多字词与高频词，词频采用对数尺度兼容千万级语料词频）
-                let best_entry = &entries[0];
-                let multi_char_bonus = ((best_entry.syllable_count as i64) - 1) * 40_000;
-                let char_len_bonus = (end - start) as i64 * 8_000;
-                let freq_score = ((best_entry.freq.max(1) as f64).ln() * 1_000.0) as i64;
-                let edge_score = base_score
-                    + exact_compactness
-                    + syllable_penalty
-                    + multi_char_bonus
-                    + char_len_bonus
-                    + non_exact_penalty
-                    + freq_score;
+                // 让排名前 3 的精准词与排名前 1 的模糊词进入 Beam，配合 Bigram 上下文打分竞争
+                const WORD_PENALTY: i64 = -25_000;
+                let mut exact_taken = 0usize;
+                let mut fuzzy_taken = 0usize;
+                for (entry, fuzzy_pen, _match_tier) in &entries {
+                    if *fuzzy_pen < 0 {
+                        if fuzzy_taken >= 1 {
+                            continue;
+                        }
+                        fuzzy_taken += 1;
+                    } else {
+                        if exact_taken >= 3 {
+                            continue;
+                        }
+                        exact_taken += 1;
+                    }
+                    let multi_char_bonus = ((entry.syllable_count as i64) - 1) * 40_000;
+                    let char_len_bonus = (end - start) as i64 * 8_000;
+                    let freq_score = ((entry.freq.max(1) as f64).ln() * 2_000.0) as i64;
+                    let base_edge = WORD_PENALTY
+                        + exact_compactness
+                        + syllable_penalty
+                        + multi_char_bonus
+                        + char_len_bonus
+                        + non_exact_penalty
+                        + fuzzy_pen
+                        + freq_score;
 
-                let should_update = dp[end]
-                    .as_ref()
-                    .map_or(true, |cur| edge_score > cur.score);
-                if should_update {
-                    dp[end] = Some(DpNode {
-                        score: edge_score,
-                        prev: start,
-                        text: best_entry.word.clone(),
-                        pinyin: best_entry.pinyin.clone(),
-                        syllables: syl_strs,
-                    });
+                    for prev in &prev_states {
+                        let bigram = self.dict.bigram_score(&prev.last_word, &entry.word);
+                        let mut next_text = prev.text.clone();
+                        next_text.push_str(&entry.word);
+                        let mut next_pinyin = prev.pinyin.clone();
+                        if !entry.pinyin.is_empty() {
+                            if !next_pinyin.is_empty() {
+                                next_pinyin.push(' ');
+                            }
+                            next_pinyin.push_str(&entry.pinyin);
+                        }
+                        let mut next_syls = prev.syllables.clone();
+                        next_syls.extend(syl_strs.iter().cloned());
+
+                        push_beam(
+                            &mut dp[end],
+                            DpNode {
+                                score: prev.score + base_edge + bigram,
+                                text: next_text,
+                                pinyin: next_pinyin,
+                                syllables: next_syls,
+                                last_word: entry.word.clone(),
+                                segment_count: prev.segment_count + 1,
+                            },
+                        );
+                    }
+                }
+            }
+
+            // 英文词库混输边（支持纯英文词或句中夹杂英文，如 woyongpythonxiedaima）
+            let max_en_end = (start + 16).min(n);
+            for end in (start + 2)..=max_en_end {
+                if (start + 1..end).any(|idx| forced_boundaries.get(idx).copied().unwrap_or(false)) {
+                    break;
+                }
+                let slice = &chunk[start..end];
+                let en_entries = self.dict.lookup_english(slice);
+                if en_entries.is_empty() {
+                    continue;
+                }
+                matched_any_from_start = true;
+                if start == 0 {
+                    let is_full_match = end == n;
+                    let take_limit = if is_full_match { 3 } else { 1 };
+                    for en in en_entries.iter().take(take_limit) {
+                        scored_extra.push((
+                            is_full_match,
+                            2,
+                            end,
+                            Reverse(1),
+                            en.word.chars().count(),
+                            en.freq,
+                            Candidate {
+                                text: en.word.clone(),
+                                pinyin: String::new(),
+                                annotation: "英文".to_string(),
+                            },
+                        ));
+                    }
+                }
+
+                let best_en = &en_entries[0];
+                let en_score = -25_000 + (end - start) as i64 * 14_000 - 12_000
+                    + ((best_en.freq.max(1) as f64).ln() * 1_500.0) as i64;
+                for prev in &prev_states {
+                    let mut next_text = prev.text.clone();
+                    next_text.push_str(&best_en.word);
+                    let mut next_syls = prev.syllables.clone();
+                    next_syls.push(slice.to_string());
+                    push_beam(
+                        &mut dp[end],
+                        DpNode {
+                            score: prev.score + en_score,
+                            text: next_text,
+                            pinyin: prev.pinyin.clone(),
+                            syllables: next_syls,
+                            last_word: best_en.word.clone(),
+                            segment_count: prev.segment_count + 1,
+                        },
+                    );
                 }
             }
 
             // 兜底单字符退避步：保证 DP 永不断链（例如输入无法查到词的拼音字母）
-            if !matched_any_from_start || dp[start + 1].is_none() {
-                let fallback_score = base_score - 100_000;
-                if dp[start + 1]
-                    .as_ref()
-                    .map_or(true, |cur| fallback_score > cur.score)
-                {
-                    let ch = &chunk[start..start + 1];
-                    dp[start + 1] = Some(DpNode {
-                        score: fallback_score,
-                        prev: start,
-                        text: ch.to_string(),
-                        pinyin: String::new(),
-                        syllables: vec![ch.to_string()],
-                    });
+            if !matched_any_from_start || dp[start + 1].is_empty() {
+                let ch = &chunk[start..start + 1];
+                for prev in &prev_states {
+                    let mut next_text = prev.text.clone();
+                    next_text.push_str(ch);
+                    let mut next_syls = prev.syllables.clone();
+                    next_syls.push(ch.to_string());
+                    push_beam(
+                        &mut dp[start + 1],
+                        DpNode {
+                            score: prev.score - 100_000,
+                            text: next_text,
+                            pinyin: prev.pinyin.clone(),
+                            syllables: next_syls,
+                            last_word: ch.to_string(),
+                            segment_count: prev.segment_count + 1,
+                        },
+                    );
                 }
             }
         }
 
-        // 回溯最优整句路径
-        let mut rev_texts: Vec<String> = Vec::new();
-        let mut rev_pinyins: Vec<String> = Vec::new();
-        let mut rev_syllables: Vec<Vec<String>> = Vec::new();
-
-        let mut cursor = n;
-        while cursor > 0 {
-            if let Some(node) = &dp[cursor] {
-                rev_texts.push(node.text.clone());
-                if !node.pinyin.is_empty() {
-                    rev_pinyins.push(node.pinyin.clone());
-                }
-                rev_syllables.push(node.syllables.clone());
-                cursor = node.prev;
+        let (best_text, best_pinyin, best_syllables, alt_sentences) =
+            if let Some(best) = dp[n].first() {
+                let alts = if best.segment_count >= 2 {
+                    dp[n]
+                        .iter()
+                        .skip(1)
+                        .filter(|node| node.text != best.text)
+                        .take(2)
+                        .map(|node| (node.text.clone(), node.pinyin.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (
+                    best.text.clone(),
+                    best.pinyin.clone(),
+                    best.syllables.clone(),
+                    alts,
+                )
             } else {
-                break;
-            }
-        }
+                (String::new(), String::new(), Vec::new(), Vec::new())
+            };
 
-        rev_texts.reverse();
-        rev_pinyins.reverse();
-        rev_syllables.reverse();
-
-        let best_syllables: Vec<String> = rev_syllables.into_iter().flatten().collect();
-
-        // 对补充候选排序：全串匹配 > 全音节精准匹配 > 覆盖跨度 > 更少音节数(防止 xiao 优先拆为 xi'ao) > 词长 > 词频
+        // 对补充候选排序：全串匹配 > 精准层(Exact > 英文 > 模糊/混拼 > 纠错) > 覆盖跨度 > 更少音节数 > 词长 > 词频
         scored_extra.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.cmp(&a.1))
                 .then_with(|| b.2.cmp(&a.2))
-                .then_with(|| a.3.cmp(&b.3))
-                .then_with(|| b.5.text.chars().count().cmp(&a.5.text.chars().count()))
+                .then_with(|| b.3.cmp(&a.3))
                 .then_with(|| b.4.cmp(&a.4))
+                .then_with(|| b.5.cmp(&a.5))
         });
         let extra_candidates: Vec<(Candidate, usize)> =
-            scored_extra.into_iter().map(|x| (x.5, x.2)).collect();
+            scored_extra.into_iter().map(|x| (x.6, x.2)).collect();
 
         ChunkSolution {
-            best_text: rev_texts.concat(),
-            best_pinyin: rev_pinyins.join(" "),
+            best_text,
+            best_pinyin,
             best_syllables,
+            alt_sentences,
             extra_candidates,
         }
     }
 
-    fn lookup_path_entries(&self, edges: &[SyllableEdge<'_>]) -> Vec<DictEntry> {
+    fn lookup_path_entries(&self, edges: &[SyllableEdge<'_>]) -> Vec<(DictEntry, i64, u8)> {
         if edges.is_empty() {
             return Vec::new();
         }
 
-        // 情况 A：全部是完整音节 -> 精准字典查询
-        if edges.iter().all(|e| e.kind == SegmentKind::Exact) {
+        let has_initial = edges.iter().any(|e| e.kind == SegmentKind::Initial);
+        let has_prefix = edges.iter().any(|e| e.kind == SegmentKind::Prefix);
+        let typo_count = edges.iter().filter(|e| e.kind == SegmentKind::Typo).count();
+
+        // 情况 A：全部由完整音节或纠错音节构成 -> 精准查询 + 模糊音扩展
+        if !has_initial && !has_prefix {
             let key = edges
                 .iter()
-                .map(|e| e.text)
+                .map(|e| e.resolved)
                 .collect::<Vec<_>>()
                 .join(" ");
-            return self.dict.lookup_exact(&key);
+            let base_tier = if typo_count == 0 { 3u8 } else { 0u8 };
+            let mut out: Vec<(DictEntry, i64, u8)> = self
+                .dict
+                .lookup_exact(&key)
+                .into_iter()
+                .map(|e| (e, 0, base_tier))
+                .collect();
+
+            // 仅对无手误且 <= 3 音节的路径补充模糊音检索，避免分支过大
+            if typo_count == 0 && edges.len() <= 3 {
+                let mut seen_words: HashSet<String> =
+                    out.iter().map(|(e, _, _)| e.word.clone()).collect();
+                let take_fuzzy = if edges.len() == 1 { 6 } else { 4 };
+
+                for i in 0..edges.len() {
+                    let variants = fuzzy_syllable_variants(edges[i].resolved, &self.config.fuzzy);
+                    for v in variants {
+                        let alt_key = edges
+                            .iter()
+                            .enumerate()
+                            .map(|(j, e)| if j == i { v } else { e.resolved })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        for e in self.dict.lookup_exact(&alt_key).into_iter().take(take_fuzzy) {
+                            if seen_words.insert(e.word.clone()) {
+                                out.push((e, -12_000, 1));
+                            }
+                        }
+                    }
+                }
+
+                // 2 音节若前一步和精准均未命中，尝试两字同时模糊替换（如 "zongceng" -> "zhong cheng"）
+                if out.is_empty() && edges.len() == 2 {
+                    let v0 = fuzzy_syllable_variants(edges[0].resolved, &self.config.fuzzy);
+                    let v1 = fuzzy_syllable_variants(edges[1].resolved, &self.config.fuzzy);
+                    for a in &v0 {
+                        for b in &v1 {
+                            let alt_key = format!("{a} {b}");
+                            for e in self.dict.lookup_exact(&alt_key).into_iter().take(4) {
+                                if seen_words.insert(e.word.clone()) {
+                                    out.push((e, -24_000, 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
         }
 
         // 情况 B：前面全是完整音节，最后一条是 Prefix（输入过程中未打完的尾音节）
@@ -883,10 +1083,10 @@ impl PinyinEngine {
         if edges[..last_idx].iter().all(|e| e.kind == SegmentKind::Exact)
             && edges[last_idx].kind == SegmentKind::Prefix
         {
-            let prefix = edges[last_idx].text;
+            let prefix = edges[last_idx].resolved;
             let prefix_head: String = edges[..last_idx]
                 .iter()
-                .map(|e| e.text)
+                .map(|e| e.resolved)
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut merged: Vec<DictEntry> = Vec::new();
@@ -901,13 +1101,54 @@ impl PinyinEngine {
             merged.sort_by(|a, b| b.freq.cmp(&a.freq));
             let mut seen_words = HashSet::new();
             merged.retain(|e| seen_words.insert(e.word.clone()));
-            return merged;
+            return merged.into_iter().map(|e| (e, 0, 1)).collect();
         }
 
-        // 情况 C：2 个及以上字母构成的声母简拼（如 "zg", "xxy", "nh"）
-        if edges.len() >= 2 && edges.iter().all(|e| e.text.len() == 1) {
-            let initials: String = edges.iter().map(|e| e.text).collect();
-            return self.dict.lookup_initials(&initials);
+        // 情况 C：通用简拼与混拼（如 "zg", "zhg", "xiaoxpy", "wxiang", "bjtianqi"）
+        if edges.len() >= 2 && typo_count == 0 {
+            let initials: String = edges
+                .iter()
+                .filter_map(|e| e.resolved.chars().next())
+                .collect();
+            if initials.len() == edges.len() {
+                let mut matched = self.dict.lookup_initials_matching(&initials, |entry| {
+                    entry_matches_edges(entry, edges, &self.config.fuzzy)
+                });
+
+                // 2 音节混拼（1 Exact + 1 Initial/Prefix，如 "wxiang"）若简拼桶命中较少，按首字母展开补充确保 100% 召回
+                if edges.len() == 2 && matched.len() < 3 {
+                    let mut seen_words: HashSet<String> =
+                        matched.iter().map(|e| e.word.clone()).collect();
+                    if edges[0].kind == SegmentKind::Exact
+                        && matches!(edges[1].kind, SegmentKind::Initial | SegmentKind::Prefix)
+                    {
+                        let head = canonicalize_syllable(edges[0].resolved);
+                        for syl in matching_syllables(edges[1].resolved) {
+                            let full_key = format!("{head} {syl}");
+                            for e in self.dict.lookup_exact(&full_key).into_iter().take(4) {
+                                if seen_words.insert(e.word.clone()) {
+                                    matched.push(e);
+                                }
+                            }
+                        }
+                        matched.sort_by(|a, b| b.freq.cmp(&a.freq));
+                    } else if matches!(edges[0].kind, SegmentKind::Initial | SegmentKind::Prefix)
+                        && edges[1].kind == SegmentKind::Exact
+                    {
+                        let tail = canonicalize_syllable(edges[1].resolved);
+                        for syl in matching_syllables(edges[0].resolved) {
+                            let full_key = format!("{syl} {tail}");
+                            for e in self.dict.lookup_exact(&full_key).into_iter().take(4) {
+                                if seen_words.insert(e.word.clone()) {
+                                    matched.push(e);
+                                }
+                            }
+                        }
+                        matched.sort_by(|a, b| b.freq.cmp(&a.freq));
+                    }
+                }
+                return matched.into_iter().map(|e| (e, 0, 1)).collect();
+            }
         }
 
         Vec::new()
@@ -1017,6 +1258,7 @@ struct ChunkSolution {
     best_text: String,
     best_pinyin: String,
     best_syllables: Vec<String>,
+    alt_sentences: Vec<(String, String)>,
     extra_candidates: Vec<(Candidate, usize)>,
 }
 
@@ -1032,7 +1274,7 @@ fn collect_syllable_paths<'a>(
 ) -> Vec<SyllablePath<'a>> {
     let mut out = Vec::new();
     let mut current = Vec::new();
-    dfs_paths(dag, start, max_syllables, &mut current, &mut out);
+    dfs_paths(dag, start, max_syllables, false, false, &mut current, &mut out);
     out
 }
 
@@ -1040,6 +1282,8 @@ fn dfs_paths<'a>(
     dag: &[Vec<SyllableEdge<'a>>],
     pos: usize,
     remaining: usize,
+    has_non_exact: bool,
+    has_typo: bool,
     current: &mut Vec<SyllableEdge<'a>>,
     out: &mut Vec<SyllablePath<'a>>,
 ) {
@@ -1052,22 +1296,220 @@ fn dfs_paths<'a>(
     if remaining == 0 || pos >= dag.len() {
         return;
     }
+    if has_non_exact && current.len() >= 4 {
+        return;
+    }
     for edge in &dag[pos] {
-        // 为控制分支爆炸，仅在全 Exact 或长度 <= 4 时继续延伸
-        if edge.kind == SegmentKind::Prefix && remaining < 4 {
-            // Prefix 只允许出现在路径末尾
-            current.push(edge.clone());
-            out.push(SyllablePath {
-                edges: current.clone(),
-                end: edge.end,
-            });
-            current.pop();
+        if edge.kind == SegmentKind::Prefix {
+            // Prefix 只允许出现在路径末尾，且最多 4 音节
+            if current.len() < 4 && !has_typo {
+                current.push(edge.clone());
+                out.push(SyllablePath {
+                    edges: current.clone(),
+                    end: edge.end,
+                });
+                current.pop();
+            }
             continue;
         }
+        let next_non_exact = has_non_exact || edge.kind != SegmentKind::Exact;
+        if next_non_exact && current.len() >= 4 {
+            continue;
+        }
+        if edge.kind == SegmentKind::Typo && (has_typo || has_non_exact) {
+            continue;
+        }
+        let next_typo = has_typo || edge.kind == SegmentKind::Typo;
         current.push(edge.clone());
-        dfs_paths(dag, edge.end, remaining - 1, current, out);
+        dfs_paths(
+            dag,
+            edge.end,
+            remaining - 1,
+            next_non_exact,
+            next_typo,
+            current,
+            out,
+        );
         current.pop();
     }
+}
+
+fn entry_matches_edges(entry: &DictEntry, edges: &[SyllableEdge<'_>], fuzzy: &FuzzyConfig) -> bool {
+    if entry.syllable_count != edges.len() {
+        return false;
+    }
+    let mut syl_iter = entry.pinyin.split(' ');
+    for edge in edges {
+        let Some(syl) = syl_iter.next() else {
+            return false;
+        };
+        let matched = match edge.kind {
+            SegmentKind::Exact | SegmentKind::Typo => {
+                let canon = canonicalize_syllable(edge.resolved);
+                syl == canon || fuzzy_syllable_variants(canon, fuzzy).contains(&syl)
+            }
+            SegmentKind::Initial | SegmentKind::Prefix => {
+                syl.starts_with(edge.resolved)
+                    || (fuzzy.n_l
+                        && ((edge.resolved == "n" && syl.starts_with('l'))
+                            || (edge.resolved == "l" && syl.starts_with('n'))))
+                    || (fuzzy.zh_z && edge.resolved == "zh" && syl.starts_with('z'))
+                    || (fuzzy.ch_c && edge.resolved == "ch" && syl.starts_with('c'))
+                    || (fuzzy.sh_s && edge.resolved == "sh" && syl.starts_with('s'))
+            }
+        };
+        if !matched {
+            return false;
+        }
+    }
+    syl_iter.next().is_none()
+}
+
+fn datetime_candidates(letters: &str) -> Vec<Candidate> {
+    if !matches!(letters, "rq" | "riqi" | "sj" | "shijian" | "xq" | "xingqi") {
+        return Vec::new();
+    }
+    let Some((year, month, day, hour, minute, second, wday)) = local_datetime() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match letters {
+        "rq" | "riqi" => {
+            out.push(Candidate {
+                text: format!("{year}年{month}月{day}日"),
+                pinyin: String::new(),
+                annotation: "日期".to_string(),
+            });
+            out.push(Candidate {
+                text: format!("{year:04}-{month:02}-{day:02}"),
+                pinyin: String::new(),
+                annotation: "日期".to_string(),
+            });
+        }
+        "sj" | "shijian" => {
+            out.push(Candidate {
+                text: format!("{hour:02}:{minute:02}"),
+                pinyin: String::new(),
+                annotation: "时间".to_string(),
+            });
+            out.push(Candidate {
+                text: format!("{hour:02}:{minute:02}:{second:02}"),
+                pinyin: String::new(),
+                annotation: "时间".to_string(),
+            });
+        }
+        "xq" | "xingqi" => {
+            const WEEKDAYS: [&str; 7] = [
+                "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六",
+            ];
+            let label = WEEKDAYS.get(wday as usize).copied().unwrap_or("星期日");
+            out.push(Candidate {
+                text: label.to_string(),
+                pinyin: String::new(),
+                annotation: "星期".to_string(),
+            });
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(unix)]
+fn local_datetime() -> Option<(i32, u32, u32, u32, u32, u32, u32)> {
+    use std::os::raw::{c_int, c_long};
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        _pad: [usize; 4],
+    }
+    extern "C" {
+        fn time(tloc: *mut c_long) -> c_long;
+        fn localtime_r(timep: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+    let mut now: c_long = 0;
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        _pad: [0; 4],
+    };
+    unsafe {
+        time(&mut now);
+        if localtime_r(&now, &mut tm).is_null() {
+            return None;
+        }
+    }
+    Some((
+        tm.tm_year + 1900,
+        (tm.tm_mon + 1).max(1) as u32,
+        tm.tm_mday.max(1) as u32,
+        tm.tm_hour.max(0) as u32,
+        tm.tm_min.max(0) as u32,
+        tm.tm_sec.max(0) as u32,
+        tm.tm_wday.clamp(0, 6) as u32,
+    ))
+}
+
+#[cfg(windows)]
+fn local_datetime() -> Option<(i32, u32, u32, u32, u32, u32, u32)> {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    if st.year == 0 {
+        return None;
+    }
+    Some((
+        st.year as i32,
+        st.month as u32,
+        st.day as u32,
+        st.hour as u32,
+        st.minute as u32,
+        st.second as u32,
+        st.day_of_week as u32,
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_datetime() -> Option<(i32, u32, u32, u32, u32, u32, u32)> {
+    None
 }
 
 fn try_map_cn_punctuation(ch: char) -> Option<&'static str> {
@@ -1395,5 +1837,149 @@ mod tests {
         let st_split = type_str(&mut engine, "nu'e");
         assert_eq!(st_split.preedit, "nu'e");
         assert_eq!(st_split.candidates[0].text, "怒饿");
+    }
+
+    #[test]
+    fn supports_mixed_full_and_initial_pinyin() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "北京天气\tbei jing tian qi\t80000\n\
+             我想\two xiang\t150000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        let st1 = type_str(&mut engine, "xiaoxpy");
+        assert!(st1.candidates.iter().any(|c| c.text == "小熊拼音"));
+
+        engine.reset();
+        let st2 = type_str(&mut engine, "wxiang");
+        assert!(st2.candidates.iter().any(|c| c.text == "我想"));
+
+        engine.reset();
+        let st3 = type_str(&mut engine, "zhg");
+        assert!(st3.candidates.iter().any(|c| c.text == "中国"));
+
+        engine.reset();
+        let st4 = type_str(&mut engine, "bjtianqi");
+        assert!(st4.candidates.iter().any(|c| c.text == "北京天气"));
+    }
+
+    #[test]
+    fn supports_fuzzy_pinyin_without_hurting_exact() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "时间\tshi jian\t8000000\n\
+             城市\tcheng shi\t3000000\n\
+             明天\tming tian\t5000000\n\
+             南方\tnan fang\t2000000\n\
+             是\tshi\t15000000\n\
+             四\tsi\t1500000\n\
+             思\tsi\t800000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        // 精准输入 si 时，精准字 "四" 仍排在模糊音 "是" 前面
+        let st_si = type_str(&mut engine, "si");
+        assert_eq!(st_si.candidates[0].text, "四");
+
+        // 模糊音词汇自动命中
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "sijian").candidates[0].text, "时间");
+
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "zongguo").candidates[0].text, "中国");
+
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "chengsi").candidates[0].text, "城市");
+
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "mintian").candidates[0].text, "明天");
+
+        // 开启 n/l 模糊音后 lanfang -> 南方
+        let mut cfg = FuzzyConfig::default();
+        cfg.n_l = true;
+        engine.set_fuzzy_config(cfg);
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "lanfang").candidates[0].text, "南方");
+    }
+
+    #[test]
+    fn corrects_adjacent_transposition_typos() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "我们\two men\t9000000\n\
+             北京\tbei jing\t8000000\n\
+             今天\tjin tian\t7000000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        assert_eq!(type_str(&mut engine, "womne").candidates[0].text, "我们");
+
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "beijnig").candidates[0].text, "北京");
+
+        engine.reset();
+        assert_eq!(type_str(&mut engine, "jintina").candidates[0].text, "今天");
+
+        engine.reset();
+        assert!(type_str(&mut engine, "zhogn").candidates.iter().any(|c| c.text == "中"));
+    }
+
+    #[test]
+    fn disambiguates_homophones_using_bigram_context() {
+        let mut dict = Dictionary::with_starter_dict();
+        // 故意让 "取" 的单字词频高于 "去"，且 "背景" 词频高于 "北京"，验证 Bigram 上下文胜出
+        dict.load_tsv_str(
+            "去\tqu\t100000\n\
+             取\tqu\t200000\n\
+             北京\tbei jing\t50000\n\
+             背景\tbei jing\t60000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        let st = type_str(&mut engine, "woqubeijing");
+        assert_eq!(st.candidates[0].text, "我去北京");
+        assert!(st.candidates.iter().any(|c| c.text == "我去背景"));
+    }
+
+    #[test]
+    fn supports_mixed_english_words() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "用\tyong\t2000000\n\
+             写\txie\t1500000\n\
+             代码\tdai ma\t500000\n\
+             爱\tai\t2000000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        let st_py = type_str(&mut engine, "python");
+        assert_eq!(st_py.candidates[0].text, "Python");
+
+        engine.reset();
+        let st_mix = type_str(&mut engine, "woyongpythonxiedaima");
+        assert_eq!(st_mix.candidates[0].text, "我用Python写代码");
+
+        // 与合法拼音冲突的英文词（如 "ai"），拼音首选仍保持在第一位，英文跟在候选内
+        engine.reset();
+        let st_ai = type_str(&mut engine, "ai");
+        assert_eq!(st_ai.candidates[0].text, "爱");
+        assert!(st_ai.candidates.iter().any(|c| c.text == "AI"));
+    }
+
+    #[test]
+    fn provides_live_date_time_weekday() {
+        let mut engine = new_starter_engine();
+
+        let st_rq = type_str(&mut engine, "rq");
+        assert!(st_rq.candidates.iter().any(|c| c.annotation == "日期" && c.text.contains('-')));
+
+        engine.reset();
+        let st_sj = type_str(&mut engine, "sj");
+        assert!(st_sj.candidates.iter().any(|c| c.annotation == "时间" && c.text.contains(':')));
+
+        engine.reset();
+        let st_xq = type_str(&mut engine, "xq");
+        assert!(st_xq.candidates.iter().any(|c| c.annotation == "星期" && c.text.starts_with("星期")));
     }
 }
