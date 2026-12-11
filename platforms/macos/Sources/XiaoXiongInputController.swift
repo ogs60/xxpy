@@ -92,6 +92,12 @@ final class EngineService {
 final class XiaoXiongInputController: IMKInputController {
     private let panel = CandidatePanel()
     private var pendingShiftTap = false
+    private var hasMarkedText = false
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+        return Int(mask.rawValue)
+    }
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -103,8 +109,26 @@ final class XiaoXiongInputController: IMKInputController {
         if let engine = EngineService.shared.engine {
             xx_engine_reset(engine)
         }
+        hasMarkedText = false
         panel.hide()
         super.deactivateServer(sender)
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        pendingShiftTap = false
+        guard let engine = EngineService.shared.engine else {
+            super.commitComposition(sender)
+            return
+        }
+        guard let cStr = xx_engine_process_key(engine, XX_KEY_ENTER, 0) else {
+            super.commitComposition(sender)
+            return
+        }
+        defer { xx_string_free(cStr) }
+        if let state = decodeState(cStr), let client = sender as? IMKTextInput {
+            applyCommittedAndClearMarkedText(state.committed_text, client: client)
+        }
+        panel.hide()
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
@@ -155,14 +179,7 @@ final class XiaoXiongInputController: IMKInputController {
             defer { xx_string_free(cStr) }
             if let state = decodeState(cStr) {
                 if let client = sender as? IMKTextInput {
-                    if let committed = state.committed_text, !committed.isEmpty {
-                        client.insertText(committed, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-                    }
-                    client.setMarkedText(
-                        "",
-                        selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-                    )
+                    applyCommittedAndClearMarkedText(state.committed_text, client: client)
                     let rect = cursorRect(for: client)
                     panel.showModeToast(chineseMode: state.chinese_mode, cursorRect: rect)
                 }
@@ -189,30 +206,40 @@ final class XiaoXiongInputController: IMKInputController {
         }
 
         if let client = sender as? IMKTextInput {
-            if let committed = state.committed_text, !committed.isEmpty {
-                client.insertText(committed, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-            }
-
             if state.preedit.isEmpty {
-                client.setMarkedText(
-                    "",
-                    selectionRange: NSRange(location: 0, length: 0),
-                    replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-                )
+                applyCommittedAndClearMarkedText(state.committed_text, client: client)
                 panel.hide()
             } else {
+                if let committed = state.committed_text, !committed.isEmpty {
+                    client.insertText(committed, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                }
                 let nsPreedit = state.preedit as NSString
                 client.setMarkedText(
                     state.preedit,
                     selectionRange: NSRange(location: nsPreedit.length, length: 0),
                     replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
                 )
+                hasMarkedText = true
                 let rect = cursorRect(for: client)
                 panel.update(state: state, cursorRect: rect)
             }
         }
 
         return true
+    }
+
+    private func applyCommittedAndClearMarkedText(_ committed: String?, client: IMKTextInput) {
+        if let committed, !committed.isEmpty {
+            client.insertText(committed, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            hasMarkedText = false
+        } else if hasMarkedText {
+            client.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
+            hasMarkedText = false
+        }
     }
 
     private func decodeState(_ cStr: UnsafeMutablePointer<CChar>) -> EngineState? {
