@@ -1,5 +1,6 @@
 #include "Globals.h"
 #include "TextService.h"
+#include "resource.h"
 #include <strsafe.h>
 
 HINSTANCE g_hInst = nullptr;
@@ -101,7 +102,7 @@ static HRESULT RegisterProfile() {
         CLSID_XiaoXiongIME, kLangId, GUID_XiaoXiongProfile,
         kServiceName, (ULONG)wcslen(kServiceName),
         dllPath, (ULONG)wcslen(dllPath),
-        0, nullptr, 0, TRUE, 0);
+        (ULONG)(-IDI_XIAOXIONG_IME), nullptr, 0, TRUE, 0);
     mgr->Release();
     if (FAILED(hr)) return hr;
 

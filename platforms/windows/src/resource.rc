@@ -1,3 +1,3 @@
 #include "resource.h"
 
-IDI_XIAOXIONG_IME ICON "../res/xiaoxiong.ico"
+IDI_XIAOXIONG_IME ICON "..\\res\\xiaoxiong.ico"
