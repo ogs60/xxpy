@@ -293,7 +293,8 @@ void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
         candWnd_.Show(st.rawInput, st.candidates, st.highlightedIndex,
                       st.page, st.totalPages, anchor);
     } else if (AssocShowing()) {
-        candWnd_.Show(L"联想", st.associations, 0, 0, 1, anchor);
+        // 联想态下不蓝底高亮第 1 项（空格保留给普通空格键），按 1-5 或鼠标点击均可连续选词
+        candWnd_.Show(L"联想 · 按1-5选词", st.associations, -1, 0, 1, anchor);
     } else {
         candWnd_.Hide();
     }
@@ -313,6 +314,19 @@ static bool VkToChar(WPARAM wParam, WCHAR& ch) {
     if (n != 1) return false;
     ch = buf[0];
     return true;
+}
+
+static bool IsModifierVk(WPARAM wParam) {
+    switch (wParam) {
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+    case VK_MENU: case VK_LMENU: case VK_RMENU:
+    case VK_LWIN: case VK_RWIN:
+    case VK_CAPITAL:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // 与 core/src/engine.rs try_map_cn_punctuation 严格对齐，避免 OnTestKeyDown 误吃 '/' '-' '@' 等符号
@@ -375,7 +389,14 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
             return true;
         return IsCnMappedPunct(ch);
     }
-    // 非组词态不抢占数字 1..9（保证中文后可正常打 2026），仅映射中文标点
+    if (AssocShowing()) {
+        // 联想态下支持 1..5 直接连续选词上屏，其余中文标点正常映射
+        if (ch >= L'1' && ch <= L'5' &&
+            (size_t)(ch - L'1') < state_.associations.size()) {
+            return true;
+        }
+        return IsCnMappedPunct(ch);
+    }
     return IsCnMappedPunct(ch);
 }
 
@@ -424,7 +445,12 @@ bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codep
 }
 
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) {
-    *pfEaten = PredictEaten(wParam) ? TRUE : FALSE;
+    bool eat = PredictEaten(wParam);
+    if (!eat && AssocShowing() && !IsModifierVk(wParam)) {
+        // TSF 中 OnTestKeyDown 返回 FALSE 时系统不会再调用 OnKeyDown，需在此收起联想浮窗
+        DismissAssociations();
+    }
+    *pfEaten = eat ? TRUE : FALSE;
     return S_OK;
 }
 
@@ -441,14 +467,23 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOO
         activeContext_->AddRef();
     }
     if (!PredictEaten(wParam)) {
-        // 非输入法处理的键（如空格、回车、数字、方向键等）按下时，收起上屏后的联想浮窗
         if (AssocShowing()) DismissAssociations();
         return S_OK;
     }
-    if (wParam == VK_ESCAPE && AssocShowing() && !Composing()) {
-        DismissAssociations();
-        *pfEaten = TRUE;
-        return S_OK;
+    if (AssocShowing() && !Composing()) {
+        if (wParam == VK_ESCAPE) {
+            DismissAssociations();
+            *pfEaten = TRUE;
+            return S_OK;
+        }
+        WCHAR ch = 0;
+        if (VkToChar(wParam, ch) && ch >= L'1' && ch <= L'5') {
+            size_t idx = (size_t)(ch - L'1');
+            if (idx < state_.associations.size()) {
+                *pfEaten = DispatchKey(pic, XX_KEY_SELECT_ASSOC, (uint32_t)idx) ? TRUE : FALSE;
+                return S_OK;
+            }
+        }
     }
     uint32_t keyKind = 0, codepoint = 0;
     if (!MapKey(wParam, keyKind, codepoint)) return S_OK;
