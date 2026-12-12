@@ -1,15 +1,23 @@
 package com.xiaoxiong.inputmethod.pinyin
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -25,9 +33,12 @@ import kotlin.math.sqrt
 
 /**
  * 原生 AudioRecord 录音 + 云端语音转文字客户端（OpenAI /v1/audio/transcriptions 兼容协议）。
- * 含：HTTPS 连接预热、首尾静音裁剪、AAC(.m4a) 高压缩上传与 WAV 自动兜底。
+ * 含：临时独占音频焦点（自动暂停/恢复音乐播放）、硬件 AEC/NS 降噪、HTTPS 连接预热、首尾静音裁剪、AAC(.m4a) 高压缩上传与 WAV 自动兜底。
  */
-class CloudVoiceClient(private val cacheDir: File) {
+class CloudVoiceClient(
+    context: Context,
+    private val cacheDir: File
+) {
 
     interface RecordingCallback {
         fun onStarted()
@@ -45,6 +56,7 @@ class CloudVoiceClient(private val cacheDir: File) {
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val prewarmExecutor = Executors.newSingleThreadExecutor()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
 
@@ -52,6 +64,11 @@ class CloudVoiceClient(private val cacheDir: File) {
     private var audioRecord: AudioRecord? = null
     private var recordThread: Thread? = null
     private var pcmBuffer: ByteArrayOutputStream? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var activeFocusRequest: Any? = null
+    private var hasLegacyAudioFocus = false
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { /* 仅用于规范申请/归还临时独占音频焦点 */ }
     private var firstSpeechByteOffset = -1
     private var lastSpeechByteOffset = 0
 
@@ -93,6 +110,9 @@ class CloudVoiceClient(private val cacheDir: File) {
     fun startRecording(callback: RecordingCallback): Boolean {
         stopRecordingOnly()
 
+        // 发起语音前申请临时独占音频焦点，通知音乐/视频软件自动暂停外放
+        requestTransientAudioFocus()
+
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -107,9 +127,12 @@ class CloudVoiceClient(private val cacheDir: File) {
             } catch (_: Throwable) {
                 // 忽略释放异常
             }
+            abandonTransientAudioFocus()
             callback.onError("麦克风初始化失败，请确认权限或是否被其他应用占用")
             return false
         }
+
+        attachAudioEffects(recorder.audioSessionId)
 
         val stream = ByteArrayOutputStream(SAMPLE_RATE * 2 * 10)
         synchronized(lock) {
@@ -312,7 +335,8 @@ class CloudVoiceClient(private val cacheDir: File) {
             return raw
         }
         val evenMask = 1.inv()
-        val start = max(0, clip.firstSpeechByte - PRE_ROLL_BYTES) and evenMask
+        val floorStart = min(raw.size, FADE_OUT_SKIP_BYTES)
+        val start = max(floorStart, clip.firstSpeechByte - PRE_ROLL_BYTES) and evenMask
         val end = min(raw.size, clip.lastSpeechByte + POST_ROLL_BYTES) and evenMask
         if (end - start < MIN_PCM_BYTES) {
             return raw
@@ -450,6 +474,106 @@ class CloudVoiceClient(private val cacheDir: File) {
         return null
     }
 
+    private fun requestTransientAudioFocus() {
+        val am = audioManager ?: return
+        synchronized(lock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusCompat26.request(am, audioFocusListener, mainHandler)
+                if (req != null) {
+                    activeFocusRequest = req
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val res = am.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                )
+                hasLegacyAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            }
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        val am = audioManager ?: return
+        val reqToAbandon: Any?
+        val hadLegacy: Boolean
+        synchronized(lock) {
+            reqToAbandon = activeFocusRequest
+            activeFocusRequest = null
+            hadLegacy = hasLegacyAudioFocus
+            hasLegacyAudioFocus = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && reqToAbandon != null) {
+            AudioFocusCompat26.abandon(am, reqToAbandon)
+        } else if (hadLegacy) {
+            @Suppress("DEPRECATION")
+            runCatching { am.abandonAudioFocus(audioFocusListener) }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private object AudioFocusCompat26 {
+        fun request(
+            am: AudioManager,
+            listener: AudioManager.OnAudioFocusChangeListener,
+            handler: Handler
+        ): AudioFocusRequest? {
+            return runCatching {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(true)
+                    .setOnAudioFocusChangeListener(listener, handler)
+                    .build()
+                val res = am.requestAudioFocus(req)
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) req else null
+            }.getOrNull()
+        }
+
+        fun abandon(am: AudioManager, req: Any) {
+            val focusReq = req as? AudioFocusRequest ?: return
+            runCatching { am.abandonAudioFocusRequest(focusReq) }
+        }
+    }
+
+    private fun attachAudioEffects(sessionId: Int) {
+        releaseAudioEffects()
+        if (NoiseSuppressor.isAvailable()) {
+            val ns = runCatching {
+                NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            }.getOrNull()
+            synchronized(lock) {
+                noiseSuppressor = ns
+            }
+        }
+        if (AcousticEchoCanceler.isAvailable()) {
+            val aec = runCatching {
+                AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            }.getOrNull()
+            synchronized(lock) {
+                echoCanceler = aec
+            }
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        val ns: NoiseSuppressor?
+        val aec: AcousticEchoCanceler?
+        synchronized(lock) {
+            ns = noiseSuppressor
+            aec = echoCanceler
+            noiseSuppressor = null
+            echoCanceler = null
+        }
+        runCatching { ns?.release() }
+        runCatching { aec?.release() }
+    }
+
     private fun finishAndExtractClip(): RecordedClip {
         isRecording = false
         val threadToJoin: Thread?
@@ -471,11 +595,13 @@ class CloudVoiceClient(private val cacheDir: File) {
         } catch (_: Throwable) {
             // 忽略等待异常
         }
+        releaseAudioEffects()
         try {
             recorderToStop?.release()
         } catch (_: Throwable) {
             // 忽略释放异常
         }
+        abandonTransientAudioFocus()
 
         return synchronized(lock) {
             val data = pcmBuffer?.toByteArray() ?: ByteArray(0)
@@ -639,10 +765,11 @@ class CloudVoiceClient(private val cacheDir: File) {
         private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 4 // 0.25s
         private const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * 60 // 60s
         private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 * 240 / 1000 // 240ms
+        private const val FADE_OUT_SKIP_BYTES = SAMPLE_RATE * 2 * 120 / 1000 // 跳过音频焦点刚切走时的 120ms 外放淡出尾音
         private const val POST_ROLL_BYTES = SAMPLE_RATE * 2 * 160 / 1000 // 160ms
         private const val AAC_BIT_RATE = 24_000
         private const val PREWARM_COOLDOWN_MS = 20_000L
-        private const val WARMUP_SKIP_MS = 160L
+        private const val WARMUP_SKIP_MS = 220L
         private const val SILENCE_AUTO_STOP_MS = 500L
         private const val NO_SPEECH_TIMEOUT_MS = 7_000L
         private const val MIN_SPEECH_RMS = 0.011f

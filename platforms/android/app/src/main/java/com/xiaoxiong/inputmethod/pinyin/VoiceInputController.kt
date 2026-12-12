@@ -32,7 +32,7 @@ class VoiceInputController(
     val overlayView: LinearLayout
 
     private val appContext = context.applicationContext
-    private val cloudClient = CloudVoiceClient(appContext.cacheDir)
+    private val cloudClient = CloudVoiceClient(appContext, appContext.cacheDir)
 
     private val micCircle: LinearLayout
     private val micIcon: ImageView

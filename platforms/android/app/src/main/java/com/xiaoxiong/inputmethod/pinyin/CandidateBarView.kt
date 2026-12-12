@@ -14,7 +14,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 键盘顶部候选栏 + 预编辑拼音条 + 联想条。
+ * 键盘顶部候选栏（固定 48dp 单行布局，彻底消除打字时屏幕上下跳动）：
+ * - 组词态：左侧固定可点击拼音胶囊（点击清空） + 右侧横向候选词 + 展开按钮
+ * - 联想态：「联想」标签 + 横向联想词
+ * - 空闲态：品牌标识 + 中英双色切换徽章 + 语音 + 收起
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
 
@@ -26,8 +29,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     var onHideKeyboard: (() -> Unit)? = null
     var onVoiceClick: (() -> Unit)? = null
 
-    private val preeditRow: LinearLayout
-    private val preeditText: TextView
+    private val preeditPill: TextView
     private val scrollView: HorizontalScrollView
     private val stripLayout: LinearLayout
     private val expandBtn: TextView
@@ -36,37 +38,31 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         orientation = VERTICAL
         setBackgroundColor(Color.parseColor("#F2F4F7"))
 
-        // 1. 预编辑拼音条（仅组词时显示）
-        preeditRow = LinearLayout(context).apply {
+        // 固定 48dp 单行主条（无论空闲、组词、联想均保持同一高度）
+        val barRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(4), dp(10), dp(2))
-            visibility = GONE
+            setPadding(dp(6), 0, dp(4), 0)
         }
-        preeditText = TextView(context).apply {
+
+        preeditPill = TextView(context).apply {
             setTextColor(Color.parseColor("#2563EB"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.START
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val clearBtn = TextView(context).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#6B7280"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), dp(2), dp(6), dp(2))
-            setOnClickListener { onClearInput?.invoke() }
-        }
-        preeditRow.addView(preeditText)
-        preeditRow.addView(clearBtn)
-        addView(preeditRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-        // 2. 候选词/联想词主条
-        val barRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+            maxWidth = dp(116)
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(44)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#DBEAFE"))
+            }
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+            visibility = GONE
+            setOnClickListener { onClearInput?.invoke() }
         }
 
         scrollView = HorizontalScrollView(context).apply {
@@ -76,7 +72,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         stripLayout = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(4), dp(4), dp(8), dp(4))
         }
         scrollView.addView(stripLayout)
 
@@ -85,14 +81,15 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             visibility = GONE
             setOnClickListener { onToggleExpand?.invoke() }
         }
 
+        barRow.addView(preeditPill)
         barRow.addView(scrollView)
         barRow.addView(expandBtn)
-        addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+        addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
         val divider = View(context).apply {
             setBackgroundColor(Color.parseColor("#E2E6EC"))
@@ -105,10 +102,10 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         scrollView.scrollTo(0, 0)
 
         if (state.preedit.isNotEmpty()) {
-            preeditRow.visibility = VISIBLE
-            preeditText.text = state.preedit
+            preeditPill.visibility = VISIBLE
+            preeditPill.text = "${state.preedit} ✕"
         } else {
-            preeditRow.visibility = GONE
+            preeditPill.visibility = GONE
         }
 
         if (state.candidates.isNotEmpty()) {
@@ -152,19 +149,21 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             return
         }
 
-        // 空闲态工具栏：品牌名 + 中英切换 + 收起键盘
+        // 空闲态工具栏：品牌名 + 双色中英切换徽章 + 语音 + 收起键盘
         val brand = TextView(context).apply {
             text = "🐻 小熊拼音"
             setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(6), dp(4), dp(10), dp(4))
+            setPadding(dp(4), dp(4), dp(8), dp(4))
         }
-        val modeBtn = makeChip(
-            text = if (state.chineseMode) "中" else "英",
-            highlighted = false,
-            subtle = true
-        ) {
+        val modeBtn = makeModeChip(state.chineseMode) {
             onToggleMode?.invoke()
+        }
+        val voiceBtn = makeIconChip(
+            iconRes = R.drawable.ic_mic,
+            description = "语音输入"
+        ) {
+            onVoiceClick?.invoke()
         }
         val hideBtn = makeChip(
             text = "收起",
@@ -173,16 +172,28 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         ) {
             onHideKeyboard?.invoke()
         }
-        val voiceBtn = makeIconChip(
-            iconRes = R.drawable.ic_mic,
-            description = "语音输入"
-        ) {
-            onVoiceClick?.invoke()
-        }
         stripLayout.addView(brand)
         stripLayout.addView(modeBtn)
-        stripLayout.addView(hideBtn)
         stripLayout.addView(voiceBtn)
+        stripLayout.addView(hideBtn)
+    }
+
+    private fun makeModeChip(chineseMode: Boolean, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = if (chineseMode) "拼音 · 中" else "English · 英"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(if (chineseMode) "#2563EB" else "#15803D"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(if (chineseMode) "#DBEAFE" else "#DCFCE7"))
+            }
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun makeIconChip(

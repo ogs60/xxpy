@@ -83,6 +83,15 @@ class KeyboardView(context: Context) : View(context) {
     private val accentKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#2563EB")
     }
+    private val modeCnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#DBEAFE")
+    }
+    private val modeEnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#DCFCE7")
+    }
+    private val spaceEnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F0FDF4")
+    }
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#26000000")
     }
@@ -90,6 +99,21 @@ class KeyboardView(context: Context) : View(context) {
         color = Color.parseColor("#111827")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT
+    }
+    private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#6B7280")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT
+    }
+    private val activeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2563EB")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val enActiveTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#15803D")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
     }
     private val accentTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -114,7 +138,13 @@ class KeyboardView(context: Context) : View(context) {
     private val sidePadding = dp(5f)
 
     fun updateState(chinese: Boolean, enterText: String, forceMode: LayoutMode? = null) {
+        val modeChanged = (chinese != chineseMode)
         chineseMode = chinese
+        if (modeChanged || (forceMode == LayoutMode.PINYIN_26 && !chineseMode && !capsLock)) {
+            // 切换到英文（或新打开英文输入框）默认首字母大写（Q W E R T Y），与中文小写拼音键盘形成一眼区分
+            shiftOn = !chineseMode
+            capsLock = false
+        }
         enterLabel = enterText
         if (forceMode != null) {
             layoutMode = forceMode
@@ -161,14 +191,14 @@ class KeyboardView(context: Context) : View(context) {
 
                 val commaChar = ','
                 val dotChar = '.'
-                val spaceLabel = if (chineseMode) "空格 · 中" else "Space · EN"
-                val modeLabel = if (chineseMode) "中/英" else "英/中"
+                val spaceLabel = if (chineseMode) "中 · 拼音" else "English"
+                val left123Label = if (chineseMode) "符/123" else "123"
                 val row4 = listOf(
-                    KeyDef("123", KeyAction.LAYOUT_123, weight = 1.35f, isFunctional = true),
+                    KeyDef(left123Label, KeyAction.LAYOUT_123, weight = 1.35f, isFunctional = true),
                     KeyDef(if (chineseMode) "，" else ",", KeyAction.CHAR, commaChar, weight = 0.9f),
                     KeyDef(spaceLabel, KeyAction.SPACE, ' ', weight = 3.5f),
                     KeyDef(if (chineseMode) "。" else ".", KeyAction.CHAR, dotChar, weight = 0.9f),
-                    KeyDef(modeLabel, KeyAction.MODE_TOGGLE, weight = 1.25f, isFunctional = true),
+                    KeyDef("中/英", KeyAction.MODE_TOGGLE, weight = 1.25f, isFunctional = true),
                     KeyDef(enterLabel, KeyAction.ENTER, weight = 1.6f, isAccent = true)
                 )
                 listOf(row1, row2, row3, row4)
@@ -272,15 +302,29 @@ class KeyboardView(context: Context) : View(context) {
             val shadowRect = RectF(box.rect.left, box.rect.top + dp(1.5f), box.rect.right, box.rect.bottom + dp(1.5f))
             canvas.drawRoundRect(shadowRect, cornerRadius, cornerRadius, shadowPaint)
 
+            val shiftActive = box.def.action == KeyAction.SHIFT && (shiftOn || capsLock)
             val fillPaint = when {
                 box.def.isAccent -> accentKeyPaint
                 isPressed -> keyPressedPaint
+                box.def.action == KeyAction.MODE_TOGGLE -> if (chineseMode) modeCnPaint else modeEnPaint
+                shiftActive -> modeCnPaint
+                box.def.action == KeyAction.SPACE && layoutMode == LayoutMode.PINYIN_26 && !chineseMode -> spaceEnPaint
                 box.def.isFunctional -> funcKeyPaint
                 else -> keyPaint
             }
             canvas.drawRoundRect(box.rect, cornerRadius, cornerRadius, fillPaint)
 
-            val paint = if (box.def.isAccent) accentTextPaint else textPaint
+            if (box.def.action == KeyAction.MODE_TOGGLE) {
+                drawDualModeLabel(canvas, box.rect)
+                continue
+            }
+
+            val paint = when {
+                box.def.isAccent -> accentTextPaint
+                shiftActive -> activeTextPaint
+                box.def.action == KeyAction.SPACE && layoutMode == LayoutMode.PINYIN_26 && !chineseMode -> enActiveTextPaint
+                else -> textPaint
+            }
             paint.textSize = when {
                 box.def.label.length >= 4 -> sp(13f)
                 box.def.label.length >= 2 -> sp(15f)
@@ -415,13 +459,40 @@ class KeyboardView(context: Context) : View(context) {
             }
             else -> {
                 onKeyAction?.invoke(def)
-                if (def.action == KeyAction.CHAR && shiftOn && !capsLock && !chineseMode) {
+                if (def.action == KeyAction.CHAR && def.code.isLetter() && shiftOn && !capsLock && !chineseMode) {
                     shiftOn = false
                     rebuildBoxes(width, height)
                     invalidate()
                 }
             }
         }
+    }
+
+    private fun drawDualModeLabel(canvas: Canvas, rect: RectF) {
+        val leftPaint = if (chineseMode) activeTextPaint else subTextPaint
+        val slashPaint = subTextPaint
+        val rightPaint = if (!chineseMode) enActiveTextPaint else subTextPaint
+
+        val primarySize = sp(15f)
+        val secondarySize = sp(12f)
+        leftPaint.textSize = if (chineseMode) primarySize else secondarySize
+        slashPaint.textSize = secondarySize
+        rightPaint.textSize = if (!chineseMode) primarySize else secondarySize
+
+        val wLeft = leftPaint.measureText("中")
+        val wSlash = slashPaint.measureText("/")
+        val wRight = rightPaint.measureText("英")
+        val totalW = wLeft + wSlash + wRight
+        var startX = rect.centerX() - totalW / 2f
+
+        val fm = (if (chineseMode) leftPaint else rightPaint).fontMetrics
+        val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+
+        canvas.drawText("中", startX + wLeft / 2f, baseline, leftPaint)
+        startX += wLeft
+        canvas.drawText("/", startX + wSlash / 2f, baseline, slashPaint)
+        startX += wSlash
+        canvas.drawText("英", startX + wRight / 2f, baseline, rightPaint)
     }
 
     private fun findKeyAt(x: Float, y: Float): KeyBox? {
