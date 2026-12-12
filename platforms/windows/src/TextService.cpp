@@ -339,23 +339,11 @@ static bool IsVExprChar(WCHAR ch) {
 }
 
 static const wchar_t* ShuangpinName(uint32_t scheme) {
-    switch (scheme) {
-    case XX_SHUANGPIN_XIAOHE:    return L"小鹤双拼";
-    case XX_SHUANGPIN_ZIRANMA:   return L"自然码双拼";
-    case XX_SHUANGPIN_MICROSOFT: return L"微软双拼";
-    case XX_SHUANGPIN_SOGOU:     return L"搜狗双拼";
-    default:                     return L"全拼";
-    }
+    return scheme == XX_SHUANGPIN_SOGOU ? L"搜狗双拼" : L"全拼";
 }
 
 static const wchar_t* ShuangpinShortTag(uint32_t scheme) {
-    switch (scheme) {
-    case XX_SHUANGPIN_XIAOHE:    return L"小鹤";
-    case XX_SHUANGPIN_ZIRANMA:   return L"自然码";
-    case XX_SHUANGPIN_MICROSOFT: return L"微软";
-    case XX_SHUANGPIN_SOGOU:     return L"搜狗";
-    default:                     return L"";
-    }
+    return scheme == XX_SHUANGPIN_SOGOU ? L"搜狗双拼" : L"";
 }
 
 static std::wstring CandidateHeader(const EngineState& st, uint32_t shuangpinScheme) {
@@ -584,7 +572,7 @@ void CTextService::SaveShuangpinSetting() const {
 
 void CTextService::CycleShuangpinScheme(ITfContext* pic) {
     if (!engine_) return;
-    shuangpinScheme_ = (shuangpinScheme_ + 1) % 5;
+    shuangpinScheme_ = (shuangpinScheme_ == XX_SHUANGPIN_FULL) ? XX_SHUANGPIN_SOGOU : XX_SHUANGPIN_FULL;
     SaveShuangpinSetting();
     xx_engine_set_shuangpin(engine_, shuangpinScheme_);
 

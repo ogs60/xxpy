@@ -44,28 +44,13 @@ object EngineKeys {
 
 object ShuangpinSchemes {
     const val FULL = 0
-    const val XIAOHE = 1
-    const val ZIRANMA = 2
-    const val MICROSOFT = 3
-    const val SOGOU = 4
+    const val SOGOU = 1
 
-    val ALL = listOf(FULL, XIAOHE, ZIRANMA, MICROSOFT, SOGOU)
+    val ALL = listOf(FULL, SOGOU)
 
-    fun shortName(scheme: Int): String = when (scheme) {
-        XIAOHE -> "小鹤"
-        ZIRANMA -> "自然码"
-        MICROSOFT -> "微软"
-        SOGOU -> "搜狗"
-        else -> "全拼"
-    }
+    fun shortName(scheme: Int): String = if (scheme == SOGOU) "搜狗" else "全拼"
 
-    fun fullName(scheme: Int): String = when (scheme) {
-        XIAOHE -> "小鹤双拼"
-        ZIRANMA -> "自然码双拼"
-        MICROSOFT -> "微软双拼"
-        SOGOU -> "搜狗双拼"
-        else -> "全拼"
-    }
+    fun fullName(scheme: Int): String = if (scheme == SOGOU) "搜狗双拼" else "全拼"
 }
 
 /**

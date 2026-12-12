@@ -242,7 +242,7 @@ impl PinyinEngine {
         }
     }
 
-    /// 切换全拼/双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）
+    /// 切换全拼/搜狗双拼方案（0=全拼, 1=搜狗双拼）
     pub fn set_shuangpin_scheme(&mut self, scheme: ShuangpinScheme) {
         self.config.shuangpin = scheme;
         if !self.raw_input.is_empty() {
@@ -526,7 +526,7 @@ impl PinyinEngine {
             return self.build_state(None, true);
         }
 
-        // 微软/搜狗双拼下 ';' 代表韵母 ing（仅在拼音缓冲非空且非特殊模式时参与双拼）
+        // 搜狗双拼下 ';' 代表韵母 ing（仅在拼音缓冲非空且非特殊模式时参与双拼）
         if ch == ';'
             && self.config.shuangpin.uses_semicolon()
             && !self.raw_input.is_empty()
@@ -3379,9 +3379,9 @@ mod tests {
         );
         let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
 
-        // 1. 小鹤双拼：xnxs -> 小熊, vsgo -> 中国, ulpb -> 双拼, ufme -> 什么
-        engine.set_shuangpin_scheme(ShuangpinScheme::Xiaohe);
-        let st_xx = type_str(&mut engine, "xnxs");
+        // 搜狗双拼：xcxs -> 小熊, vsgo -> 中国, udpn -> 双拼, ufme -> 什么, b; -> 冰, ol -> 爱
+        engine.set_shuangpin_scheme(ShuangpinScheme::Sogou);
+        let st_xx = type_str(&mut engine, "xcxs");
         assert_eq!(st_xx.preedit, "xiao'xiong");
         assert_eq!(st_xx.candidates[0].text, "小熊");
         engine.clear_context();
@@ -3394,16 +3394,15 @@ mod tests {
         engine.clear_context();
 
         // u 在双拼下作 sh 声母，不能误入 u 拆字模式
-        let st_ulpb = type_str(&mut engine, "ulpb");
-        assert_eq!(st_ulpb.candidates[0].text, "双拼");
+        let st_udpn = type_str(&mut engine, "udpn");
+        assert_eq!(st_udpn.candidates[0].text, "双拼");
         engine.clear_context();
 
         let st_ufme = type_str(&mut engine, "ufme");
         assert_eq!(st_ufme.candidates[0].text, "什么");
         engine.clear_context();
 
-        // 2. 微软双拼：b; -> 冰, ol -> 爱, 且空缓冲下 ';' 仍输出中文 '；'
-        engine.set_shuangpin_scheme(ShuangpinScheme::Microsoft);
+        // 空缓冲下 ';' 仍输出中文 '；'，拼音后 ';' 参与拼写 ing
         let semi_empty = engine.process_key(KeyEvent::Char(';'));
         assert_eq!(semi_empty.committed_text.as_deref(), Some("；"));
 

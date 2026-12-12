@@ -1,28 +1,19 @@
 //! 拼音音节表与输入串切分图（DAG）构建
 
-/// 双拼方案配置
+/// 双拼方案配置（全拼 / 搜狗双拼）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShuangpinScheme {
     /// 全拼（默认）
     #[default]
     Full = 0,
-    /// 小鹤双拼
-    Xiaohe = 1,
-    /// 自然码双拼
-    Ziranma = 2,
-    /// 微软双拼
-    Microsoft = 3,
     /// 搜狗双拼
-    Sogou = 4,
+    Sogou = 1,
 }
 
 impl ShuangpinScheme {
     pub fn from_u32(v: u32) -> Self {
         match v {
-            1 => Self::Xiaohe,
-            2 => Self::Ziranma,
-            3 => Self::Microsoft,
-            4 => Self::Sogou,
+            1 => Self::Sogou,
             _ => Self::Full,
         }
     }
@@ -32,15 +23,12 @@ impl ShuangpinScheme {
     }
 
     pub fn uses_semicolon(self) -> bool {
-        matches!(self, Self::Microsoft | Self::Sogou)
+        self == Self::Sogou
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Full => "全拼",
-            Self::Xiaohe => "小鹤双拼",
-            Self::Ziranma => "自然码双拼",
-            Self::Microsoft => "微软双拼",
             Self::Sogou => "搜狗双拼",
         }
     }
@@ -515,94 +503,6 @@ pub fn shuangpin_initials_for_key(scheme: ShuangpinScheme, key: char) -> &'stati
 fn shuangpin_finals_for_key(scheme: ShuangpinScheme, key: char) -> &'static [&'static str] {
     match scheme {
         ShuangpinScheme::Full => &[],
-        ShuangpinScheme::Xiaohe => match key {
-            'a' => &["a"],
-            'o' => &["o", "uo"],
-            'e' => &["e"],
-            'i' => &["i"],
-            'u' => &["u"],
-            'v' => &["v", "ui"],
-            'q' => &["iu"],
-            'w' => &["ei"],
-            'r' => &["uan"],
-            't' => &["ue", "ve"],
-            'y' => &["un"],
-            'p' => &["ie"],
-            's' => &["ong", "iong"],
-            'd' => &["ai"],
-            'f' => &["en"],
-            'g' => &["eng"],
-            'h' => &["ang"],
-            'j' => &["an"],
-            'k' => &["ing", "uai"],
-            'l' => &["iang", "uang"],
-            'z' => &["ou"],
-            'x' => &["ia", "ua"],
-            'c' => &["ao"],
-            'b' => &["in"],
-            'n' => &["iao"],
-            'm' => &["ian"],
-            _ => &[],
-        },
-        ShuangpinScheme::Ziranma => match key {
-            'a' => &["a"],
-            'o' => &["o", "uo"],
-            'e' => &["e"],
-            'i' => &["i"],
-            'u' => &["u"],
-            'v' => &["ui", "v"],
-            'q' => &["iu"],
-            'w' => &["ia", "ua"],
-            'r' => &["uan", "er"],
-            't' => &["ue", "ve"],
-            'y' => &["uai", "ing"],
-            'p' => &["un"],
-            's' => &["ong", "iong"],
-            'd' => &["iang", "uang"],
-            'f' => &["en"],
-            'g' => &["eng"],
-            'h' => &["ang"],
-            'j' => &["an"],
-            'k' => &["ao"],
-            'l' => &["ai"],
-            'z' => &["ei"],
-            'x' => &["ie"],
-            'c' => &["iao"],
-            'b' => &["ou"],
-            'n' => &["in"],
-            'm' => &["ian"],
-            _ => &[],
-        },
-        ShuangpinScheme::Microsoft => match key {
-            'a' => &["a"],
-            'o' => &["o", "uo"],
-            'e' => &["e"],
-            'i' => &["i"],
-            'u' => &["u"],
-            'v' => &["ui", "ve"],
-            'q' => &["iu"],
-            'w' => &["ia", "ua"],
-            'r' => &["uan", "er"],
-            't' => &["ue"],
-            'y' => &["uai", "v"],
-            'p' => &["un"],
-            's' => &["ong", "iong"],
-            'd' => &["iang", "uang"],
-            'f' => &["en"],
-            'g' => &["eng"],
-            'h' => &["ang"],
-            'j' => &["an"],
-            'k' => &["ao"],
-            'l' => &["ai"],
-            'z' => &["ei"],
-            'x' => &["ie"],
-            'c' => &["iao"],
-            'b' => &["ou"],
-            'n' => &["in"],
-            'm' => &["ian"],
-            ';' => &["ing"],
-            _ => &[],
-        },
         ShuangpinScheme::Sogou => match key {
             'a' => &["a"],
             'o' => &["o", "uo"],
@@ -639,23 +539,7 @@ fn shuangpin_finals_for_key(scheme: ShuangpinScheme, key: char) -> &'static [&'s
 fn shuangpin_zero_initial(scheme: ShuangpinScheme, first: char, second: char) -> Option<&'static str> {
     match scheme {
         ShuangpinScheme::Full => None,
-        ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziranma => match (first, second) {
-            ('a', 'a') => Some("a"),
-            ('a', 'i') => Some("ai"),
-            ('a', 'n') => Some("an"),
-            ('a', 'h') => Some("ang"),
-            ('a', 'o') => Some("ao"),
-            ('e', 'e') => Some("e"),
-            ('e', 'i') => Some("ei"),
-            ('e', 'n') => Some("en"),
-            ('e', 'g') => Some("eng"),
-            ('e', 'r') => Some("er"),
-            ('o', 'o') => Some("o"),
-            ('o', 'u') => Some("ou"),
-            ('o', 'r') if scheme == ShuangpinScheme::Ziranma => Some("er"),
-            _ => None,
-        },
-        ShuangpinScheme::Microsoft | ShuangpinScheme::Sogou => match (first, second) {
+        ShuangpinScheme::Sogou => match (first, second) {
             ('o', 'a') => Some("a"),
             ('o', 'l') => Some("ai"),
             ('o', 'j') => Some("an"),
@@ -822,51 +706,37 @@ mod tests {
     }
 
     #[test]
-    fn decodes_all_valid_syllables_in_all_shuangpin_schemes() {
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Xiaohe, 'x', 'n'), vec!["xiao"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Xiaohe, 'v', 's'), vec!["zhong"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Xiaohe, 'u', 'l'), vec!["shuang"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Xiaohe, 'a', 'h'), vec!["ang"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Ziranma, 'x', 'c'), vec!["xiao"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Ziranma, 'y', 'y'), vec!["ying"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Ziranma, 'y', 'p'), vec!["yun"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Microsoft, 'b', ';'), vec!["bing"]);
-        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Microsoft, 'o', 'l'), vec!["ai"]);
+    fn decodes_all_valid_syllables_in_sogou_shuangpin() {
+        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'x', 'c'), vec!["xiao"]);
+        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'v', 's'), vec!["zhong"]);
+        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'u', 'd'), vec!["shuang"]);
+        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'b', ';'), vec!["bing"]);
+        assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'o', 'l'), vec!["ai"]);
         assert_eq!(shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, 'l', 't'), vec!["lve"]);
 
-        // 验证 4 种双拼方案都能完整覆盖 VALID_SYLLABLES 中的所有合法音节
-        for scheme in [
-            ShuangpinScheme::Xiaohe,
-            ShuangpinScheme::Ziranma,
-            ShuangpinScheme::Microsoft,
-            ShuangpinScheme::Sogou,
-        ] {
-            let mut key_pool: Vec<char> = ('a'..='z').collect();
-            if scheme.uses_semicolon() {
-                key_pool.push(';');
-            }
-            for &syl in VALID_SYLLABLES {
-                // lue/lve、nue/nve 等价，任一能打出即可
-                let mut found = false;
-                for &k1 in &key_pool {
-                    for &k2 in &key_pool {
-                        let decoded = shuangpin_syllables_for_pair(scheme, k1, k2);
-                        if decoded.contains(&syl)
-                            || (syl == "lue" && decoded.contains(&"lve"))
-                            || (syl == "nue" && decoded.contains(&"nve"))
-                            || (syl == "lve" && decoded.contains(&"lue"))
-                            || (syl == "nve" && decoded.contains(&"nue"))
-                        {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if found {
+        // 验证搜狗双拼完整覆盖 VALID_SYLLABLES 中的所有合法音节
+        let mut key_pool: Vec<char> = ('a'..='z').collect();
+        key_pool.push(';');
+        for &syl in VALID_SYLLABLES {
+            let mut found = false;
+            for &k1 in &key_pool {
+                for &k2 in &key_pool {
+                    let decoded = shuangpin_syllables_for_pair(ShuangpinScheme::Sogou, k1, k2);
+                    if decoded.contains(&syl)
+                        || (syl == "lue" && decoded.contains(&"lve"))
+                        || (syl == "nue" && decoded.contains(&"nve"))
+                        || (syl == "lve" && decoded.contains(&"lue"))
+                        || (syl == "nve" && decoded.contains(&"nue"))
+                    {
+                        found = true;
                         break;
                     }
                 }
-                assert!(found, "scheme {scheme:?} missing mapping for syllable `{syl}`");
+                if found {
+                    break;
+                }
             }
+            assert!(found, "Sogou Shuangpin missing mapping for syllable `{syl}`");
         }
     }
 }

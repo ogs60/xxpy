@@ -26,9 +26,6 @@ final class EngineService {
     static let shared = EngineService()
     static let shuangpinSchemes: [(id: UInt32, title: String)] = [
         (XX_SHUANGPIN_FULL, "全拼"),
-        (XX_SHUANGPIN_XIAOHE, "小鹤双拼"),
-        (XX_SHUANGPIN_ZIRANMA, "自然码双拼"),
-        (XX_SHUANGPIN_MICROSOFT, "微软双拼"),
         (XX_SHUANGPIN_SOGOU, "搜狗双拼"),
     ]
     private static let shuangpinPrefKey = "shuangpin_scheme"
@@ -204,11 +201,11 @@ final class XiaoXiongInputController: IMKInputController {
         }
         pendingShiftTap = false
 
-        // Ctrl+Shift+D 循环切换全拼/双拼方案（与 Windows 端一致）
+        // Ctrl+Shift+D 切换全拼/搜狗双拼（与 Windows 端一致）
         let relevantMods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if relevantMods == [.control, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "d" {
-            let next = (EngineService.shared.shuangpinScheme + 1) % 5
+            let next = (EngineService.shared.shuangpinScheme == XX_SHUANGPIN_FULL) ? XX_SHUANGPIN_SOGOU : XX_SHUANGPIN_FULL
             EngineService.shared.setShuangpinScheme(next)
             if let client = sender as? IMKTextInput {
                 let rect = cursorRect(for: client)

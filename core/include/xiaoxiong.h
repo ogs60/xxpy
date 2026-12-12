@@ -24,10 +24,7 @@ typedef struct PinyinEngine XxEngine;
 
 /* 双拼方案常量 */
 #define XX_SHUANGPIN_FULL      0u
-#define XX_SHUANGPIN_XIAOHE    1u
-#define XX_SHUANGPIN_ZIRANMA   2u
-#define XX_SHUANGPIN_MICROSOFT 3u
-#define XX_SHUANGPIN_SOGOU     4u
+#define XX_SHUANGPIN_SOGOU     1u
 
 /* 生命周期管理 */
 XxEngine* xx_engine_new(void);

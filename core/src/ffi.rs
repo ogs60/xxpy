@@ -20,10 +20,7 @@ pub const XX_KEY_SELECT_ASSOC: u32 = 11;
 
 /// 与 `core/include/xiaoxiong.h` 对齐的双拼方案常量
 pub const XX_SHUANGPIN_FULL: u32 = 0;
-pub const XX_SHUANGPIN_XIAOHE: u32 = 1;
-pub const XX_SHUANGPIN_ZIRANMA: u32 = 2;
-pub const XX_SHUANGPIN_MICROSOFT: u32 = 3;
-pub const XX_SHUANGPIN_SOGOU: u32 = 4;
+pub const XX_SHUANGPIN_SOGOU: u32 = 1;
 
 /// 创建输入法引擎实例，调用方需使用 `xx_engine_free` 释放
 #[no_mangle]
@@ -182,7 +179,7 @@ pub unsafe extern "C" fn xx_engine_set_fuzzy_flags(engine: *mut PinyinEngine, fl
     }
 }
 
-/// 设置全拼/双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）
+/// 设置全拼/搜狗双拼方案（0=全拼, 1=搜狗双拼）
 ///
 /// # Safety
 /// `engine` 必须有效。
@@ -326,8 +323,8 @@ mod tests {
 
             // 验证模糊音与双拼方案切换接口可安全调用
             xx_engine_set_fuzzy_flags(engine, 0);
-            xx_engine_set_shuangpin(engine, XX_SHUANGPIN_XIAOHE);
-            assert_eq!(xx_engine_get_shuangpin(engine), XX_SHUANGPIN_XIAOHE);
+            xx_engine_set_shuangpin(engine, XX_SHUANGPIN_SOGOU);
+            assert_eq!(xx_engine_get_shuangpin(engine), XX_SHUANGPIN_SOGOU);
             xx_engine_set_shuangpin(engine, XX_SHUANGPIN_FULL);
             assert_eq!(xx_engine_get_shuangpin(engine), XX_SHUANGPIN_FULL);
             xx_engine_reset(engine);

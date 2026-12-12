@@ -181,8 +181,7 @@ class KeyboardView(context: Context) : View(context) {
                 }
 
                 val row1 = "qwertyuiop".map { ch(it) }
-                val usesSemicolon = chineseMode &&
-                    (shuangpinScheme == ShuangpinSchemes.MICROSOFT || shuangpinScheme == ShuangpinSchemes.SOGOU)
+                val usesSemicolon = chineseMode && shuangpinScheme == ShuangpinSchemes.SOGOU
                 val row2 = "asdfghjkl".map { ch(it) } +
                     if (usesSemicolon) listOf(KeyDef(";", KeyAction.CHAR, ';')) else emptyList()
                 val row3Left = if (chineseMode) {
@@ -502,34 +501,14 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     private fun shuangpinKeyHint(scheme: Int, key: Char): String? {
-        return when (scheme) {
-            ShuangpinSchemes.XIAOHE -> when (key) {
-                'q' -> "iu"; 'w' -> "ei"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "un"
-                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "ie"
-                's' -> "ong"; 'd' -> "ai"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
-                'j' -> "an"; 'k' -> "ing"; 'l' -> "ang"
-                'z' -> "ou"; 'x' -> "ia/ua"; 'c' -> "ao"; 'v' -> "zh/ui"; 'b' -> "in"
-                'n' -> "iao"; 'm' -> "ian"
-                else -> null
-            }
-            ShuangpinSchemes.ZIRANMA -> when (key) {
-                'q' -> "iu"; 'w' -> "ia/ua"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "ing"
-                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "un"
-                's' -> "ong"; 'd' -> "ang"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
-                'j' -> "an"; 'k' -> "ao"; 'l' -> "ai"
-                'z' -> "ei"; 'x' -> "ie"; 'c' -> "iao"; 'v' -> "zh/ui"; 'b' -> "ou"
-                'n' -> "in"; 'm' -> "ian"
-                else -> null
-            }
-            ShuangpinSchemes.MICROSOFT, ShuangpinSchemes.SOGOU -> when (key) {
-                'q' -> "iu"; 'w' -> "ia/ua"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "uai"
-                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "un"
-                's' -> "ong"; 'd' -> "ang"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
-                'j' -> "an"; 'k' -> "ao"; 'l' -> "ai"; ';' -> "ing"
-                'z' -> "ei"; 'x' -> "ie"; 'c' -> "iao"; 'v' -> "zh/ui"; 'b' -> "ou"
-                'n' -> "in"; 'm' -> "ian"
-                else -> null
-            }
+        if (scheme != ShuangpinSchemes.SOGOU) return null
+        return when (key) {
+            'q' -> "iu"; 'w' -> "ia/ua"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "uai"
+            'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "un"
+            's' -> "ong"; 'd' -> "ang"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
+            'j' -> "an"; 'k' -> "ao"; 'l' -> "ai"; ';' -> "ing"
+            'z' -> "ei"; 'x' -> "ie"; 'c' -> "iao"; 'v' -> "zh/ui"; 'b' -> "ou"
+            'n' -> "in"; 'm' -> "ian"
             else -> null
         }
     }

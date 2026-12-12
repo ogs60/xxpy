@@ -84,6 +84,6 @@ private:
     bool shiftTapClean_ = false;
     // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
     bool afterDigit_ = false;
-    // 当前双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）。
+    // 当前输入方案（0=全拼, 1=搜狗双拼）。
     uint32_t shuangpinScheme_ = 0;
 };

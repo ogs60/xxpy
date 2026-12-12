@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         }
 
         val schemeLabel = TextView(this).apply {
-            text = "拼音输入方案（全拼 / 双拼，也可在键盘顶栏一键切换）："
+            text = "拼音输入方案（全拼 / 搜狗双拼，也可在键盘顶栏一键切换）："
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.parseColor("#374151"))
             setPadding(0, dp(8), 0, dp(6))
@@ -112,7 +112,7 @@ class MainActivity : Activity() {
             }
         }
         for (scheme in ShuangpinSchemes.ALL) {
-            val btn = makeInlineButton(ShuangpinSchemes.shortName(scheme), "#E5E7EB", "#374151") {
+            val btn = makeInlineButton(ShuangpinSchemes.fullName(scheme), "#E5E7EB", "#374151") {
                 EngineBridge.setShuangpinScheme(this, scheme)
                 refreshStatus()
                 Toast.makeText(this, "已切换：${ShuangpinSchemes.fullName(scheme)}", Toast.LENGTH_SHORT).show()
