@@ -242,7 +242,7 @@ impl PinyinEngine {
         }
     }
 
-    /// 切换全拼/搜狗双拼方案（0=全拼, 1=搜狗双拼）
+    /// 切换全拼/小熊双拼方案（0=全拼, 1=小熊双拼）
     pub fn set_shuangpin_scheme(&mut self, scheme: ShuangpinScheme) {
         self.config.shuangpin = scheme;
         if !self.raw_input.is_empty() {
@@ -526,7 +526,7 @@ impl PinyinEngine {
             return self.build_state(None, true);
         }
 
-        // 搜狗双拼下 ';' 代表韵母 ing（仅在拼音缓冲非空且非特殊模式时参与双拼）
+        // 小熊双拼下 ';' 代表韵母 ing（仅在拼音缓冲非空且非特殊模式时参与双拼）
         if ch == ';'
             && self.config.shuangpin.uses_semicolon()
             && !self.raw_input.is_empty()

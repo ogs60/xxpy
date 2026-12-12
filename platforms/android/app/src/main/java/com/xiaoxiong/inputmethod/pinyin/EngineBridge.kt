@@ -48,9 +48,9 @@ object ShuangpinSchemes {
 
     val ALL = listOf(FULL, SOGOU)
 
-    fun shortName(scheme: Int): String = if (scheme == SOGOU) "搜狗" else "全拼"
+    fun shortName(scheme: Int): String = if (scheme == SOGOU) "小熊双拼" else "全拼"
 
-    fun fullName(scheme: Int): String = if (scheme == SOGOU) "搜狗双拼" else "全拼"
+    fun fullName(scheme: Int): String = if (scheme == SOGOU) "小熊双拼" else "全拼"
 }
 
 /**

@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         }
 
         val schemeLabel = TextView(this).apply {
-            text = "拼音输入方案（全拼 / 搜狗双拼，也可在键盘顶栏一键切换）："
+            text = "拼音输入方案（全拼 / 小熊双拼，也可在键盘顶栏一键切换）："
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.parseColor("#374151"))
             setPadding(0, dp(8), 0, dp(6))

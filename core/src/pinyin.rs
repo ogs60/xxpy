@@ -1,12 +1,12 @@
 //! 拼音音节表与输入串切分图（DAG）构建
 
-/// 双拼方案配置（全拼 / 搜狗双拼）
+/// 双拼方案配置（全拼 / 小熊双拼）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShuangpinScheme {
     /// 全拼（默认）
     #[default]
     Full = 0,
-    /// 搜狗双拼
+    /// 小熊双拼（兼容搜狗双拼键位）
     Sogou = 1,
 }
 
@@ -29,7 +29,7 @@ impl ShuangpinScheme {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Full => "全拼",
-            Self::Sogou => "搜狗双拼",
+            Self::Sogou => "小熊双拼",
         }
     }
 }

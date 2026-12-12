@@ -179,7 +179,7 @@ pub unsafe extern "C" fn xx_engine_set_fuzzy_flags(engine: *mut PinyinEngine, fl
     }
 }
 
-/// 设置全拼/搜狗双拼方案（0=全拼, 1=搜狗双拼）
+/// 设置全拼/小熊双拼方案（0=全拼, 1=小熊双拼）
 ///
 /// # Safety
 /// `engine` 必须有效。

@@ -339,11 +339,11 @@ static bool IsVExprChar(WCHAR ch) {
 }
 
 static const wchar_t* ShuangpinName(uint32_t scheme) {
-    return scheme == XX_SHUANGPIN_SOGOU ? L"搜狗双拼" : L"全拼";
+    return scheme == XX_SHUANGPIN_SOGOU ? L"小熊双拼" : L"全拼";
 }
 
 static const wchar_t* ShuangpinShortTag(uint32_t scheme) {
-    return scheme == XX_SHUANGPIN_SOGOU ? L"搜狗双拼" : L"";
+    return scheme == XX_SHUANGPIN_SOGOU ? L"小熊双拼" : L"";
 }
 
 static std::wstring CandidateHeader(const EngineState& st, uint32_t shuangpinScheme) {
