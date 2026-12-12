@@ -80,6 +80,8 @@ pub struct InputState {
 pub struct EngineConfig {
     pub page_size: usize,
     pub max_candidates: usize,
+    /// 最大连续联想次数（达到上限后停止继续出联想词）
+    pub max_associations: usize,
     pub fuzzy: FuzzyConfig,
 }
 
@@ -88,6 +90,7 @@ impl Default for EngineConfig {
         Self {
             page_size: 5,
             max_candidates: 120,
+            max_associations: 5,
             fuzzy: FuzzyConfig::default(),
         }
     }
@@ -113,6 +116,8 @@ pub struct PinyinEngine {
     last_committed_word: Option<String>,
     /// 当前生效的下一词联想候选
     active_associations: Vec<AssocEntry>,
+    /// 连续联想上屏次数（达到 `config.max_associations` 后停止继续联想）
+    association_count: usize,
     /// 中文双引号开关状态（true 表示下一个输出 `“`，false 输出 `”`）
     double_quote_open: bool,
     /// 中文单引号开关状态（true 表示下一个输出 `‘`，false 输出 `’`）
@@ -154,6 +159,7 @@ impl PinyinEngine {
             recent_commits: Vec::new(),
             last_committed_word: None,
             active_associations: Vec::new(),
+            association_count: 0,
             double_quote_open: true,
             single_quote_open: true,
             user_dict_path: None,
@@ -214,9 +220,22 @@ impl PinyinEngine {
     /// 重置未上屏缓冲并清空连续组词与联想上下文
     pub fn clear_context(&mut self) {
         self.reset();
+        self.clear_association_context();
+    }
+
+    fn clear_association_context(&mut self) {
         self.recent_commits.clear();
         self.last_committed_word = None;
         self.active_associations.clear();
+        self.association_count = 0;
+    }
+
+    fn refresh_active_associations(&mut self, word: &str) {
+        if self.association_count < self.config.max_associations {
+            self.active_associations = self.dict.lookup_associations(word, 6);
+        } else {
+            self.active_associations.clear();
+        }
     }
 
     /// 获取当前只读状态快照（无上屏事件）
@@ -234,9 +253,7 @@ impl PinyinEngine {
                     self.clear_context();
                     Some(combined)
                 } else {
-                    self.recent_commits.clear();
-                    self.last_committed_word = None;
-                    self.active_associations.clear();
+                    self.clear_association_context();
                     None
                 };
                 self.chinese_mode = !self.chinese_mode;
@@ -244,9 +261,7 @@ impl PinyinEngine {
             }
             KeyEvent::Escape => {
                 if self.raw_input.is_empty() && self.locked_segments.is_empty() {
-                    self.recent_commits.clear();
-                    self.last_committed_word = None;
-                    self.active_associations.clear();
+                    self.clear_association_context();
                     return self.build_state(None, false);
                 }
                 self.clear_context();
@@ -256,11 +271,13 @@ impl PinyinEngine {
                 if self.raw_input.is_empty() && self.locked_segments.is_empty() {
                     // 仅弹出最后一次上屏记录（例如输错一个字回删重打时保留前面的字继续组词）
                     self.recent_commits.pop();
-                    if let Some((prev_word, _)) = self.recent_commits.last() {
+                    self.association_count = self.association_count.saturating_sub(1);
+                    if let Some(prev_word) = self.recent_commits.last().map(|(w, _)| w.clone()) {
                         self.last_committed_word = Some(prev_word.clone());
-                        self.active_associations = self.dict.lookup_associations(prev_word, 6);
+                        self.refresh_active_associations(&prev_word);
                     } else {
                         self.last_committed_word = None;
+                        self.association_count = 0;
                         self.active_associations.clear();
                     }
                     return self.build_state(None, false);
@@ -276,9 +293,7 @@ impl PinyinEngine {
             }
             KeyEvent::Enter => {
                 if self.raw_input.is_empty() && self.locked_segments.is_empty() {
-                    self.recent_commits.clear();
-                    self.last_committed_word = None;
-                    self.active_associations.clear();
+                    self.clear_association_context();
                     return self.build_state(None, false);
                 }
                 let prefix: String = self.locked_segments.iter().map(|(w, _)| w.as_str()).collect();
@@ -347,6 +362,7 @@ impl PinyinEngine {
                 let Some(assoc) = self.active_associations.get(idx).cloned() else {
                     return self.build_state(None, false);
                 };
+                self.association_count = self.association_count.saturating_add(1);
                 self.record_committed_candidate(&assoc.word, &assoc.pinyin);
                 return self.build_state(Some(assoc.word), true);
             }
@@ -384,6 +400,11 @@ impl PinyinEngine {
                     let committed = self.commit_page_index((digit as usize) - 1);
                     return self.build_state(committed, true);
                 }
+                if self.is_v_root_menu() && (1..=9).contains(&digit) {
+                    self.raw_input = format!("v{digit}");
+                    self.recompute();
+                    return self.build_state(None, true);
+                }
             }
             // 常见翻页快捷键 '-' / '='
             if ch == '-' {
@@ -395,9 +416,7 @@ impl PinyinEngine {
             // 输入中文标点时，先把当前首选上屏并附带对应中文标点（不含 `'`，因其在输入态作音节分隔符）
             if let Some(cn_punc) = self.map_cn_punctuation_str(ch) {
                 let committed = self.commit_page_index(self.highlighted_in_page);
-                self.recent_commits.clear();
-                self.last_committed_word = None;
-                self.active_associations.clear();
+                self.clear_association_context();
                 let mut combined = committed.unwrap_or_default();
                 combined.push_str(&cn_punc);
                 return self.build_state(Some(combined), true);
@@ -407,9 +426,7 @@ impl PinyinEngine {
         // 中文标点直接映射（当缓冲为空时）
         if self.raw_input.is_empty() {
             if let Some(cn_punc) = self.map_cn_punctuation_str(ch) {
-                self.recent_commits.clear();
-                self.last_committed_word = None;
-                self.active_associations.clear();
+                self.clear_association_context();
                 return self.build_state(Some(cn_punc), true);
             }
         }
@@ -433,8 +450,19 @@ impl PinyinEngine {
         }
     }
 
+    fn is_v_root_menu(&self) -> bool {
+        self.locked_segments.is_empty() && self.raw_input == "v"
+    }
+
     fn commit_page_index(&mut self, page_idx: usize) -> Option<String> {
         let abs_idx = self.page * self.config.page_size + page_idx;
+        if self.is_v_root_menu() {
+            if let Some(cat) = V_MENU_CATEGORIES.get(abs_idx) {
+                self.raw_input = cat.key.to_string();
+                self.recompute();
+                return None;
+            }
+        }
         let cand = self.all_candidates.get(abs_idx).cloned();
         let span_len = self.candidate_spans.get(abs_idx).copied().unwrap_or(0);
         let remaining_letters = self.raw_input.chars().filter(|&c| c != '\'').count();
@@ -466,6 +494,7 @@ impl PinyinEngine {
                 };
 
                 if !final_pinyin.is_empty() {
+                    self.association_count = 0;
                     self.record_committed_candidate(&final_text, &final_pinyin);
                 } else {
                     self.clear_context();
@@ -534,7 +563,7 @@ impl PinyinEngine {
         }
 
         self.last_committed_word = Some(word.to_string());
-        self.active_associations = self.dict.lookup_associations(word, 6);
+        self.refresh_active_associations(word);
 
         if let Some(ref path) = self.user_dict_path {
             let _ = self.dict.save_user_dict_file(path);
@@ -584,6 +613,11 @@ impl PinyinEngine {
 
         if letters.is_empty() {
             return (raw.to_string(), Vec::new(), Vec::new());
+        }
+        if self.locked_segments.is_empty() {
+            if let Some(v_menu) = compose_v_mode(raw) {
+                return v_menu;
+            }
         }
         if letters.starts_with('u') {
             return self.compose_u_mode(raw, &letters, &forced_boundaries);
@@ -1698,6 +1732,173 @@ fn try_map_cn_punctuation(ch: char) -> Option<&'static str> {
     }
 }
 
+struct VMenuCategory {
+    key: &'static str,
+    title: &'static str,
+    items: &'static [&'static str],
+}
+
+const V_MENU_CATEGORIES: &[VMenuCategory] = &[
+    VMenuCategory {
+        key: "v1",
+        title: "标点符号",
+        items: &[
+            "，", "。", "、", "？", "！", "：", "；", "“", "”", "‘",
+            "’", "……", "——", "～", "·", "《", "》", "【", "】", "「",
+            "」", "『", "』", "（", "）", "〈", "〉", "〔", "〕", "＠",
+            "＃", "＆", "＊", "※", "§", "№", "★", "☆", "●", "○",
+            "◎", "◆", "◇", "■", "□", "▲", "△", "▼", "▽", "→",
+            "←", "↑", "↓", "↔", "↕", "↗", "↘", "↙", "↖", "•",
+            "‧",
+        ],
+    },
+    VMenuCategory {
+        key: "v2",
+        title: "数字序号",
+        items: &[
+            "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩",
+            "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳",
+            "⑴", "⑵", "⑶", "⑷", "⑸", "⑹", "⑺", "⑻", "⑼", "⑽",
+            "⒈", "⒉", "⒊", "⒋", "⒌", "⒍", "⒎", "⒏", "⒐", "⒑",
+            "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ",
+            "Ⅺ", "Ⅻ", "ⅰ", "ⅱ", "ⅲ", "ⅳ", "ⅴ", "ⅵ", "ⅶ", "ⅷ",
+            "ⅸ", "ⅹ", "❶", "❷", "❸", "❹", "❺", "❻", "❼", "❽",
+            "❾", "❿", "一", "二", "三", "四", "五", "六", "七", "八",
+            "九", "十", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌",
+            "玖", "拾", "甲", "乙", "丙", "丁", "戊", "己", "庚", "辛",
+            "壬", "癸",
+        ],
+    },
+    VMenuCategory {
+        key: "v3",
+        title: "数学单位",
+        items: &[
+            "±", "×", "÷", "＝", "≠", "≈", "≡", "＜", "＞", "≤",
+            "≥", "∞", "∝", "√", "∛", "∑", "∏", "∫", "∮", "∂",
+            "∆", "∇", "∈", "∉", "⊂", "⊃", "⊆", "⊇", "∪", "∩",
+            "∅", "∧", "∨", "¬", "⇒", "⇔", "∀", "∃", "∴", "∵",
+            "∠", "⊥", "∥", "⌒", "⊙", "°", "′", "″", "℃", "℉",
+            "‰", "‱", "％", "㎎", "㎏", "㎜", "㎝", "㎞", "㎡", "㎥",
+            "㏄", "㎖", "㎐", "㎑", "㎒", "㎓", "Ω", "μ", "￥", "＄",
+            "€", "￡", "￠",
+        ],
+    },
+    VMenuCategory {
+        key: "v4",
+        title: "日文平假名",
+        items: &[
+            "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ",
+            "さ", "し", "す", "せ", "そ", "た", "ち", "つ", "て", "と",
+            "な", "に", "ぬ", "ね", "の", "は", "ひ", "ふ", "へ", "ほ",
+            "ま", "み", "む", "め", "も", "や", "ゆ", "よ", "ら", "り",
+            "る", "れ", "ろ", "わ", "を", "ん", "が", "ぎ", "ぐ", "げ",
+            "ご", "ざ", "じ", "ず", "ぜ", "ぞ", "だ", "ぢ", "づ", "で",
+            "ど", "ば", "び", "ぶ", "べ", "ぼ", "ぱ", "ぴ", "ぷ", "ぺ",
+            "ぽ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "っ", "ゃ", "ゅ", "ょ",
+        ],
+    },
+    VMenuCategory {
+        key: "v5",
+        title: "日文片假名",
+        items: &[
+            "ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ",
+            "サ", "シ", "ス", "セ", "ソ", "タ", "チ", "ツ", "テ", "ト",
+            "ナ", "ニ", "ヌ", "ネ", "ノ", "ハ", "ヒ", "フ", "ヘ", "ホ",
+            "マ", "ミ", "ム", "メ", "モ", "ヤ", "ユ", "ヨ", "ラ", "リ",
+            "ル", "レ", "ロ", "ワ", "ヲ", "ン", "ガ", "ギ", "グ", "ゲ",
+            "ゴ", "ザ", "ジ", "ズ", "ゼ", "ゾ", "ダ", "ヂ", "ヅ", "デ",
+            "ド", "バ", "ビ", "ブ", "ベ", "ボ", "パ", "ピ", "プ", "ペ",
+            "ポ", "ァ", "ィ", "ゥ", "ェ", "ォ", "ッ", "ャ", "ュ", "ョ",
+            "ー",
+        ],
+    },
+    VMenuCategory {
+        key: "v6",
+        title: "希腊/拉丁",
+        items: &[
+            "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ",
+            "λ", "μ", "ν", "ξ", "ο", "π", "ρ", "σ", "τ", "υ",
+            "φ", "χ", "ψ", "ω", "Α", "Β", "Γ", "Δ", "Ε", "Ζ",
+            "Η", "Θ", "Ι", "Κ", "Λ", "Μ", "Ν", "Ξ", "Ο", "Π",
+            "Ρ", "Σ", "Τ", "Υ", "Φ", "Χ", "Ψ", "Ω",
+        ],
+    },
+    VMenuCategory {
+        key: "v7",
+        title: "俄文字母",
+        items: &[
+            "а", "б", "в", "г", "д", "е", "ё", "ж", "з", "и",
+            "й", "к", "л", "м", "н", "о", "п", "р", "с", "т",
+            "у", "ф", "х", "ц", "ч", "ш", "щ", "ъ", "ы", "ь",
+            "э", "ю", "я", "А", "Б", "В", "Г", "Д", "Е", "Ё",
+            "Ж", "З", "И", "Й", "К", "Л", "М", "Н", "О", "П",
+            "Р", "С", "Т", "У", "Ф", "Х", "Ц", "Ч", "Ш", "Щ",
+            "Ъ", "Ы", "Ь", "Э", "Ю", "Я",
+        ],
+    },
+    VMenuCategory {
+        key: "v8",
+        title: "拼音/注音",
+        items: &[
+            "ā", "á", "ǎ", "à", "ō", "ó", "ǒ", "ò", "ē", "é",
+            "ě", "è", "ī", "í", "ǐ", "ì", "ū", "ú", "ǔ", "ù",
+            "ǖ", "ǘ", "ǚ", "ǜ", "ü", "ê", "ń", "ň", "ǹ", "ㄅ",
+            "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ",
+            "ㄐ", "ㄑ", "ㄒ", "ㄓ", "ㄔ", "ㄕ", "ㄖ", "ㄗ", "ㄘ", "ㄙ",
+            "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ", "ㄢ", "ㄣ",
+            "ㄤ", "ㄥ", "ㄦ", "ㄧ", "ㄨ", "ㄩ",
+        ],
+    },
+    VMenuCategory {
+        key: "v9",
+        title: "制表符",
+        items: &[
+            "─", "━", "│", "┃", "┌", "┍", "┎", "┏", "┐", "┑",
+            "┒", "┓", "└", "┕", "┖", "┗", "┘", "┙", "┚", "┛",
+            "├", "┝", "┞", "┟", "┠", "┡", "┢", "┣", "┤", "┥",
+            "┦", "┧", "┨", "┩", "┪", "┫", "┬", "┭", "┮", "┯",
+            "┰", "┱", "┲", "┳", "┴", "┵", "┶", "┷", "┸", "┹",
+            "┺", "┻", "┼", "┽", "┾", "┿", "╀", "╁", "╂", "╋",
+            "═", "║", "╔", "╗", "╚", "╝", "╠", "╣", "╦", "╩",
+            "╬",
+        ],
+    },
+];
+
+/// `v` 模式特殊菜单（对标搜狗 v1 标点符号 / v2 数字序号 / v3 数学单位 / v4 日文平假名 等）
+fn compose_v_mode(raw: &str) -> Option<(String, Vec<Candidate>, Vec<usize>)> {
+    if raw == "v" {
+        let mut results: Vec<Candidate> = V_MENU_CATEGORIES
+            .iter()
+            .map(|cat| Candidate {
+                text: cat.title.to_string(),
+                pinyin: String::new(),
+                annotation: cat.key.to_string(),
+            })
+            .collect();
+        results.push(Candidate {
+            text: "v".to_string(),
+            pinyin: String::new(),
+            annotation: "英文".to_string(),
+        });
+        let spans = vec![1; results.len()];
+        return Some(("v".to_string(), results, spans));
+    }
+
+    let cat = V_MENU_CATEGORIES.iter().find(|c| c.key == raw)?;
+    let results: Vec<Candidate> = cat
+        .items
+        .iter()
+        .map(|&sym| Candidate {
+            text: sym.to_string(),
+            pinyin: String::new(),
+            annotation: String::new(),
+        })
+        .collect();
+    let spans = vec![raw.len(); results.len()];
+    Some((raw.to_string(), results, spans))
+}
+
 fn detect_default_user_dict_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -2181,5 +2382,116 @@ mod tests {
         // 兼容 u 开头的英文词
         engine.reset();
         assert_eq!(type_str(&mut engine, "update").candidates[0].text, "update");
+    }
+
+    #[test]
+    fn limits_consecutive_associations_to_five() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "甲乙\tjia yi\t100000\n\
+             乙丙\tyi bing\t100000\n\
+             丙丁\tbing ding\t100000\n\
+             丁戊\tding wu\t100000\n\
+             戊己\twu ji\t100000\n\
+             己庚\tji geng\t100000\n\
+             庚辛\tgeng xin\t100000\n\
+             甲\tjia\t200000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+        assert_eq!(engine.config.max_associations, 5);
+
+        let _ = type_str(&mut engine, "jia");
+        let st0 = engine.process_key(KeyEvent::Space);
+        assert_eq!(st0.committed_text.as_deref(), Some("甲"));
+        assert_eq!(st0.associations.first().map(|c| c.text.as_str()), Some("乙"));
+
+        let expected = ["乙", "丙", "丁", "戊", "己"];
+        for (step, word) in expected.iter().enumerate() {
+            let st = engine.process_key(KeyEvent::SelectAssociation(0));
+            assert!(st.handled);
+            assert_eq!(st.committed_text.as_deref(), Some(*word));
+            if step < 4 {
+                assert!(
+                    !st.associations.is_empty(),
+                    "step {step} should still offer next association"
+                );
+            } else {
+                assert!(
+                    st.associations.is_empty(),
+                    "5th association commit must stop further associations"
+                );
+            }
+        }
+
+        // 第 6 次继续选联想应无效果
+        let extra = engine.process_key(KeyEvent::SelectAssociation(0));
+        assert!(!extra.handled);
+        assert_eq!(extra.committed_text, None);
+        assert!(extra.associations.is_empty());
+
+        // 退格删掉第 5 个联想词后应恢复到第 4 个词的联想（可再选 1 次）
+        let back = engine.process_key(KeyEvent::Backspace);
+        assert!(!back.handled);
+        assert_eq!(back.associations.first().map(|c| c.text.as_str()), Some("己"));
+
+        let st5_again = engine.process_key(KeyEvent::SelectAssociation(0));
+        assert_eq!(st5_again.committed_text.as_deref(), Some("己"));
+        assert!(st5_again.associations.is_empty());
+
+        // 重新通过拼音正常上屏新词后，应重置联想次数上限
+        let _ = type_str(&mut engine, "jia");
+        let reset_st = engine.process_key(KeyEvent::Space);
+        assert_eq!(reset_st.committed_text.as_deref(), Some("甲"));
+        assert_eq!(reset_st.associations.first().map(|c| c.text.as_str()), Some("乙"));
+    }
+
+    #[test]
+    fn supports_sogou_v_mode_menu_and_submenus() {
+        let mut engine = new_starter_engine();
+
+        // 1. 输入 v 弹出特殊菜单，前 4 项对应 v1..v4
+        let v_root = engine.process_key(KeyEvent::Char('v'));
+        assert_eq!(v_root.raw_input, "v");
+        assert_eq!(v_root.preedit, "v");
+        assert_eq!(v_root.candidates[0].text, "标点符号");
+        assert_eq!(v_root.candidates[0].annotation, "v1");
+        assert_eq!(v_root.candidates[1].text, "数字序号");
+        assert_eq!(v_root.candidates[1].annotation, "v2");
+        assert_eq!(v_root.candidates[2].text, "数学单位");
+        assert_eq!(v_root.candidates[2].annotation, "v3");
+        assert_eq!(v_root.candidates[3].text, "日文平假名");
+        assert_eq!(v_root.candidates[3].annotation, "v4");
+
+        // 2. 按 2 进入 v2（数字序号），不会把"数字序号"四字上屏
+        let v2 = engine.process_key(KeyEvent::Char('2'));
+        assert_eq!(v2.committed_text, None);
+        assert_eq!(v2.raw_input, "v2");
+        assert_eq!(v2.preedit, "v2");
+        assert_eq!(v2.candidates[0].text, "①");
+
+        // 3. 在 v2 内翻页并选词上屏
+        let v2_p2 = engine.process_key(KeyEvent::Char('='));
+        assert_eq!(v2_p2.page, 1);
+        assert_eq!(v2_p2.candidates[0].text, "⑥");
+        let committed_sym = engine.process_key(KeyEvent::Char('1'));
+        assert_eq!(committed_sym.committed_text.as_deref(), Some("⑥"));
+        assert!(committed_sym.raw_input.is_empty());
+
+        // 4. 在 v4（日文平假名）按退格可回到 v 主菜单，在主菜单直接按 6 可进入 v6
+        let _ = engine.process_key(KeyEvent::Char('v'));
+        let v4 = engine.process_key(KeyEvent::Char('4'));
+        assert_eq!(v4.candidates[0].text, "あ");
+        let back_to_root = engine.process_key(KeyEvent::Backspace);
+        assert_eq!(back_to_root.raw_input, "v");
+        assert_eq!(back_to_root.candidates[0].text, "标点符号");
+
+        let v6 = engine.process_key(KeyEvent::Char('6'));
+        assert_eq!(v6.raw_input, "v6");
+        assert_eq!(v6.candidates[0].text, "α");
+
+        // 5. v 开头的英文词（如 vscode）不受影响
+        engine.clear_context();
+        let vs_st = type_str(&mut engine, "vscode");
+        assert!(vs_st.candidates.iter().any(|c| c.text == "VSCode"));
     }
 }

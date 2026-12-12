@@ -264,6 +264,28 @@ POINT CTextService::AnchorPoint(ITfContext* pic, TfEditCookie ec) {
     return pt;
 }
 
+static std::wstring CandidateHeader(const EngineState& st) {
+    static const struct {
+        const wchar_t* raw;
+        const wchar_t* title;
+    } kVHeaders[] = {
+        { L"v",  L"v · 特殊菜单 (按1-9选择, -=翻页)" },
+        { L"v1", L"v1 · 标点符号 (-=翻页)" },
+        { L"v2", L"v2 · 数字序号 (-=翻页)" },
+        { L"v3", L"v3 · 数学单位 (-=翻页)" },
+        { L"v4", L"v4 · 日文平假名 (-=翻页)" },
+        { L"v5", L"v5 · 日文片假名 (-=翻页)" },
+        { L"v6", L"v6 · 希腊/拉丁 (-=翻页)" },
+        { L"v7", L"v7 · 俄文字母 (-=翻页)" },
+        { L"v8", L"v8 · 拼音/注音 (-=翻页)" },
+        { L"v9", L"v9 · 制表符 (-=翻页)" },
+    };
+    for (const auto& entry : kVHeaders) {
+        if (st.rawInput == entry.raw) return entry.title;
+    }
+    return st.rawInput;
+}
+
 // 把核心状态应用到文档与候选窗。
 void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
     state_ = st;
@@ -290,7 +312,7 @@ void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
     });
 
     if (!st.preedit.empty()) {
-        candWnd_.Show(st.rawInput, st.candidates, st.highlightedIndex,
+        candWnd_.Show(CandidateHeader(st), st.candidates, st.highlightedIndex,
                       st.page, st.totalPages, anchor);
     } else if (AssocShowing()) {
         // 联想态下不蓝底高亮第 1 项（空格保留给普通空格键），按 1-5 或鼠标点击均可连续选词
@@ -384,8 +406,11 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
     if (ch >= L'a' && ch <= L'z') return true;
     if (ch >= L'A' && ch <= L'Z') return true;
     if (Composing()) {
-        // 数字选词 (1..5)、- = 翻页、' 分词及中文标点
+        // 数字选词 (1..5)、- = 翻页、' 分词及中文标点；v 菜单下放行 6..9 直达 v6..v9
         if ((ch >= L'1' && ch <= L'5') || ch == L'-' || ch == L'=' || ch == L'\'')
+            return true;
+        if ((state_.rawInput == L"v" || state_.rawInput == L"V") &&
+            ch >= L'6' && ch <= L'9')
             return true;
         return IsCnMappedPunct(ch);
     }
