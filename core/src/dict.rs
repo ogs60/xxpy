@@ -40,6 +40,14 @@ pub struct AssocEntry {
     pub freq: u32,
 }
 
+/// 用户自定义快捷短语条目（如 `yx=1,carl@example.com`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomPhrase {
+    pub text: String,
+    /// 期望展示位次（1-based，默认 2）
+    pub position: usize,
+}
+
 /// 内存词典（支持全拼精准检索、声母简拼检索、用户历史词库与联想索引）
 #[derive(Debug, Default)]
 pub struct Dictionary {
@@ -65,6 +73,8 @@ pub struct Dictionary {
     chaizi_exact: HashMap<String, Vec<(String, u32)>>,
     /// u 模式拆字无序部件索引（Key: 排序后的部件拼音串，如 "da xiao" -> "尖"）
     chaizi_bag: HashMap<String, Vec<(String, u32)>>,
+    /// 用户自定义快捷短语（Key: 小写简码）
+    custom_phrases: HashMap<String, Vec<CustomPhrase>>,
     /// 用户记录递增序号，保证最近使用优先
     user_seq: u32,
 }
@@ -620,6 +630,49 @@ impl Dictionary {
         merge_buckets(self.user_initial.get(initials), self.initial_map.get(initials))
     }
 
+    /// 清空并从文本重新加载自定义快捷短语（支持 `简码=位置,短语`、`简码=短语` 与 `简码\t短语[\t位置]`）
+    pub fn clear_custom_phrases(&mut self) {
+        self.custom_phrases.clear();
+    }
+
+    pub fn load_custom_phrases_file<P: AsRef<Path>>(&mut self, path: P) -> std::io::Result<usize> {
+        let content = fs::read_to_string(path)?;
+        Ok(self.load_custom_phrases_str(&content))
+    }
+
+    pub fn load_custom_phrases_str(&mut self, content: &str) -> usize {
+        let mut count = 0;
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((abbr, text, pos)) = parse_custom_phrase_line(line) else {
+                continue;
+            };
+            let bucket = self.custom_phrases.entry(abbr).or_default();
+            if let Some(existing) = bucket.iter_mut().find(|p| p.text == text) {
+                existing.position = existing.position.min(pos);
+            } else {
+                bucket.push(CustomPhrase {
+                    text,
+                    position: pos,
+                });
+            }
+            bucket.sort_by_key(|p| p.position);
+            count += 1;
+        }
+        count
+    }
+
+    /// 精确查询自定义快捷短语
+    pub fn lookup_custom_phrases(&self, abbr: &str) -> &[CustomPhrase] {
+        self.custom_phrases
+            .get(abbr)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// 按引用遍历声母简拼桶并过滤匹配项（避免混拼查询时无谓克隆整个桶）
     pub fn lookup_initials_matching<F>(&self, initials: &str, mut predicate: F) -> Vec<DictEntry>
     where
@@ -740,6 +793,41 @@ fn canonicalize_lookup_key(key: &str) -> Cow<'_, str> {
     Cow::Owned(normalize_pinyin_key(key))
 }
 
+fn parse_custom_phrase_line(line: &str) -> Option<(String, String, usize)> {
+    let (raw_abbr, raw_body, explicit_pos) = if let Some((abbr, rest)) = line.split_once('\t') {
+        let mut parts = rest.splitn(2, '\t');
+        let body = parts.next()?.trim_end();
+        let pos = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
+        (abbr, body, pos)
+    } else if let Some((abbr, rest)) = line.split_once('=') {
+        if let Some((pos_str, body)) = rest.split_once(',') {
+            if let Ok(pos) = pos_str.trim().parse::<usize>() {
+                (abbr, body, Some(pos))
+            } else {
+                (abbr, rest, None)
+            }
+        } else {
+            (abbr, rest, None)
+        }
+    } else {
+        return None;
+    };
+
+    let abbr: String = raw_abbr
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if abbr.is_empty() || raw_body.is_empty() {
+        return None;
+    }
+
+    let text = raw_body.replace("\\n", "\n").replace("\\t", "\t");
+    let pos = explicit_pos.unwrap_or(2).max(1);
+    Some((abbr, text, pos))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,5 +862,24 @@ mod tests {
         assert_eq!(dict.lookup_exact("zi nue").first().map(|e| e.word.as_str()), Some("自虐"));
         assert_eq!(dict.lookup_exact("lue").first().map(|e| e.word.as_str()), Some("略"));
         assert_eq!(dict.lookup_exact("ce lue").first().map(|e| e.word.as_str()), Some("策略"));
+    }
+
+    #[test]
+    fn loads_and_looks_up_custom_phrases() {
+        let mut dict = Dictionary::default();
+        let n = dict.load_custom_phrases_str(
+            "# comment\n\
+             yx=1,carl@example.com\n\
+             dz=北京市朝阳区\\n测试路1号\n\
+             hi=Hello, world\n\
+             tel\t13800138000\t3\n",
+        );
+        assert_eq!(n, 4);
+        assert_eq!(dict.lookup_custom_phrases("yx")[0].text, "carl@example.com");
+        assert_eq!(dict.lookup_custom_phrases("yx")[0].position, 1);
+        assert_eq!(dict.lookup_custom_phrases("dz")[0].text, "北京市朝阳区\n测试路1号");
+        assert_eq!(dict.lookup_custom_phrases("dz")[0].position, 2);
+        assert_eq!(dict.lookup_custom_phrases("hi")[0].text, "Hello, world");
+        assert_eq!(dict.lookup_custom_phrases("tel")[0].position, 3);
     }
 }

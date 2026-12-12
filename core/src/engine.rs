@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use crate::dict::{AssocEntry, DictEntry, Dictionary};
 use crate::pinyin::{
@@ -122,8 +123,13 @@ pub struct PinyinEngine {
     double_quote_open: bool,
     /// 中文单引号开关状态（true 表示下一个输出 `‘`，false 输出 `’`）
     single_quote_open: bool,
+    /// 上一次在空缓冲状态下直接输入的字符是否为阿拉伯数字（用于数字后智能半角 `.` / `:`）
+    last_char_was_digit: bool,
     /// 用户历史词库持久化路径
     user_dict_path: Option<PathBuf>,
+    /// 用户自定义快捷短语文件路径与上次加载修改时间（支持热更新）
+    custom_phrases_path: Option<PathBuf>,
+    custom_phrases_mtime: Option<SystemTime>,
 }
 
 impl PinyinEngine {
@@ -162,16 +168,59 @@ impl PinyinEngine {
             association_count: 0,
             double_quote_open: true,
             single_quote_open: true,
+            last_char_was_digit: false,
             user_dict_path: None,
+            custom_phrases_path: None,
+            custom_phrases_mtime: None,
         }
     }
 
-    /// 设置并加载用户历史词库文件路径
+    /// 设置并加载用户历史词库文件路径（同目录下自动加载/初始化 `phrases.txt` 自定义短语）
     pub fn set_user_dict_path(&mut self, path: PathBuf) {
         if path.exists() {
             let _ = self.dict.load_user_dict_file(&path);
         }
+        if let Some(dir) = path.parent() {
+            let txt = dir.join("phrases.txt");
+            let tsv = dir.join("phrases.tsv");
+            let target = if txt.exists() {
+                txt
+            } else if tsv.exists() {
+                tsv
+            } else {
+                if !cfg!(test) {
+                    let _ = std::fs::create_dir_all(dir);
+                    let template = "# 小熊拼音自定义快捷短语（支持热更新，保存后下一次输入立即生效）\n\
+                                    # 格式：简码=位置,短语   或   简码=短语（默认排第 2 位）\n\
+                                    # 示例（去掉行首 # 即可生效，\\n 可表示换行）：\n\
+                                    # yx=1,carl@example.com\n\
+                                    # dz=2,北京市朝阳区示例路 1 号\n\
+                                    # sjh=1,13800138000\n";
+                    let _ = std::fs::write(&txt, template);
+                }
+                txt
+            };
+            self.custom_phrases_path = Some(target);
+            self.reload_custom_phrases_if_modified();
+        }
         self.user_dict_path = Some(path);
+    }
+
+    fn reload_custom_phrases_if_modified(&mut self) {
+        let Some(ref path) = self.custom_phrases_path else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let mtime = meta.modified().ok();
+        if self.custom_phrases_mtime.is_some() && mtime == self.custom_phrases_mtime {
+            return;
+        }
+        self.dict.clear_custom_phrases();
+        if self.dict.load_custom_phrases_file(path).is_ok() {
+            self.custom_phrases_mtime = mtime;
+        }
     }
 
     /// 调整每页候选词数量（例如移动端可设为 30 配合横向滚动候选条）
@@ -228,6 +277,7 @@ impl PinyinEngine {
         self.last_committed_word = None;
         self.active_associations.clear();
         self.association_count = 0;
+        self.last_char_was_digit = false;
     }
 
     fn refresh_active_associations(&mut self, word: &str) {
@@ -376,9 +426,85 @@ impl PinyinEngine {
         }
 
         let lower = ch.to_ascii_lowercase();
+
+        // 空缓冲状态下记录直接输入的数字，并为紧随其后的 '.' / ':' 提供智能半角输出
+        if self.raw_input.is_empty() && self.locked_segments.is_empty() {
+            if ch.is_ascii_digit() {
+                self.last_char_was_digit = true;
+                return self.build_state(None, false);
+            }
+            if self.last_char_was_digit && (ch == '.' || ch == ':') {
+                self.last_char_was_digit = false;
+                self.clear_association_context();
+                return self.build_state(Some(ch.to_string()), true);
+            }
+            self.last_char_was_digit = false;
+        }
+
+        // 已处于网址/邮箱模式时，继续接收 ASCII 网址字符（保留大小写）
+        if !self.raw_input.is_empty() && self.is_url_or_email_mode() && is_url_or_email_body_char(ch)
+        {
+            if self.raw_input.len() < 64 {
+                self.raw_input.push(ch);
+                self.recompute();
+            }
+            return self.build_state(None, true);
+        }
+
+        // 检测并进入网址/邮箱模式（如 www. / http: / https: / carl@）
+        if !self.raw_input.is_empty()
+            && self.locked_segments.is_empty()
+            && !self.is_v_special_mode()
+            && should_enter_url_or_email(&self.raw_input, ch)
+        {
+            if self.raw_input.len() < 64 {
+                self.raw_input.push(ch);
+                self.recompute();
+            }
+            return self.build_state(None, true);
+        }
+
+        // V 算式/数字/日期模式：数字与运算符直接追加到表达式中（按空格上屏选中结果）
+        if !self.raw_input.is_empty() && self.is_v_expr_mode() {
+            if is_v_expr_char(ch) {
+                if self.raw_input.len() < 64 {
+                    self.raw_input.push(ch);
+                    self.recompute();
+                }
+                return self.build_state(None, true);
+            }
+            if ch == '=' {
+                return self.process_key(KeyEvent::PageDown);
+            }
+        }
+
         if lower.is_ascii_lowercase() {
+            self.last_char_was_digit = false;
             if self.raw_input.len() < 64 {
                 self.raw_input.push(lower);
+                self.recompute();
+            }
+            return self.build_state(None, true);
+        }
+
+        // V 主菜单下输入 '0' / '(' / '\'' 进入 V 数字与算式模式
+        if self.is_v_root_menu() && matches!(ch, '0' | '(' | '\'') {
+            if self.raw_input.len() < 64 {
+                self.raw_input.push(ch);
+                self.recompute();
+            }
+            return self.build_state(None, true);
+        }
+
+        // V 子菜单（v1..v9）下输入小数点、运算符、'0' 或超过页码的数字（如 v2026、v1+2、v1.5）升级为 V 数字/算式模式
+        if self.is_v_symbol_menu()
+            && (matches!(ch, '0' | '.' | '+' | '*' | '/' | '(' | ')' | '^' | '%')
+                || ch
+                    .to_digit(10)
+                    .is_some_and(|d| (d as usize) > self.config.page_size))
+        {
+            if self.raw_input.len() < 64 {
+                self.raw_input.push(ch);
                 self.recompute();
             }
             return self.build_state(None, true);
@@ -391,6 +517,17 @@ impl PinyinEngine {
                 self.recompute();
             }
             return self.build_state(None, true);
+        }
+
+        // 以词定字：输入词组后按 '[' 取首字、按 ']' 取末字
+        if !self.raw_input.is_empty()
+            && !self.is_v_special_mode()
+            && !self.is_url_or_email_mode()
+            && (ch == '[' || ch == ']')
+        {
+            if let Some(committed) = self.try_commit_word_to_char(ch == '[') {
+                return self.build_state(Some(committed), true);
+            }
         }
 
         // 数字选词 (1..=9)
@@ -432,6 +569,61 @@ impl PinyinEngine {
         }
 
         self.build_state(None, false)
+    }
+
+    fn is_v_symbol_menu(&self) -> bool {
+        self.locked_segments.is_empty()
+            && V_MENU_CATEGORIES.iter().any(|c| c.key == self.raw_input)
+    }
+
+    fn is_v_expr_mode(&self) -> bool {
+        self.locked_segments.is_empty() && is_v_expr_input(&self.raw_input)
+    }
+
+    fn is_v_special_mode(&self) -> bool {
+        self.is_v_root_menu() || self.is_v_symbol_menu() || self.is_v_expr_mode()
+    }
+
+    fn is_url_or_email_mode(&self) -> bool {
+        self.locked_segments.is_empty() && is_url_or_email_input(&self.raw_input)
+    }
+
+    fn try_commit_word_to_char(&mut self, pick_first: bool) -> Option<String> {
+        let abs_idx = self.page * self.config.page_size + self.highlighted_in_page;
+        let cand = self.all_candidates.get(abs_idx)?.clone();
+        let chars: Vec<char> = cand.text.chars().collect();
+        if chars.len() < 2 {
+            return None;
+        }
+        let chosen = if pick_first {
+            chars[0]
+        } else {
+            chars[chars.len() - 1]
+        };
+        let chosen_str = chosen.to_string();
+
+        let syls: Vec<&str> = cand.pinyin.split(' ').filter(|s| !s.is_empty()).collect();
+        let chosen_pinyin = if syls.len() == chars.len() {
+            if pick_first {
+                syls[0].to_string()
+            } else {
+                syls[syls.len() - 1].to_string()
+            }
+        } else {
+            self.dict
+                .lookup_char_pinyin(&chosen_str)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        if !chosen_pinyin.is_empty() {
+            self.association_count = 0;
+            self.record_committed_candidate(&chosen_str, &chosen_pinyin);
+        } else {
+            self.clear_context();
+        }
+        self.reset();
+        Some(chosen_str)
     }
 
     fn map_cn_punctuation_str(&mut self, ch: char) -> Option<String> {
@@ -581,6 +773,9 @@ impl PinyinEngine {
             self.preedit.clear();
             return;
         }
+        if self.raw_input.len() == 1 {
+            self.reload_custom_phrases_if_modified();
+        }
 
         let (best_preedit, candidates, spans) = self.compose_candidates(&self.raw_input);
         let locked_prefix: String = self.locked_segments.iter().map(|(w, _)| w.as_str()).collect();
@@ -615,8 +810,14 @@ impl PinyinEngine {
             return (raw.to_string(), Vec::new(), Vec::new());
         }
         if self.locked_segments.is_empty() {
+            if is_url_or_email_input(raw) {
+                return compose_url_or_email(raw);
+            }
             if let Some(v_menu) = compose_v_mode(raw) {
                 return v_menu;
+            }
+            if is_v_expr_input(raw) {
+                return compose_v_expr(raw);
             }
         }
         if letters.starts_with('u') {
@@ -747,6 +948,24 @@ impl PinyinEngine {
                 annotation: "英文".to_string(),
             });
             spans.push(total_letters);
+        }
+
+        // 4. 插入用户自定义快捷短语（支持指定候选位置，如 1=首位、2=第二位）
+        if self.locked_segments.is_empty() {
+            for phrase in self.dict.lookup_custom_phrases(&letters) {
+                if seen.insert(phrase.text.clone()) {
+                    let insert_idx = phrase.position.saturating_sub(1).min(results.len());
+                    results.insert(
+                        insert_idx,
+                        Candidate {
+                            text: phrase.text.clone(),
+                            pinyin: String::new(),
+                            annotation: "短语".to_string(),
+                        },
+                    );
+                    spans.insert(insert_idx, total_letters);
+                }
+            }
         }
 
         (preedit, results, spans)
@@ -1899,6 +2118,514 @@ fn compose_v_mode(raw: &str) -> Option<(String, Vec<Candidate>, Vec<usize>)> {
     Some((raw.to_string(), results, spans))
 }
 
+fn is_v_expr_input(raw: &str) -> bool {
+    if raw.len() < 2 || !raw.starts_with('v') {
+        return false;
+    }
+    if V_MENU_CATEGORIES.iter().any(|c| c.key == raw) {
+        return false;
+    }
+    !raw[1..].starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+fn is_v_expr_char(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, '+' | '-' | '*' | '/' | '(' | ')' | '.' | '^' | '%')
+}
+
+fn is_url_or_email_input(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    raw.contains('@')
+        || lower.contains("://")
+        || lower.starts_with("www.")
+        || lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("ftp:")
+        || lower.starts_with("localhost:")
+}
+
+fn should_enter_url_or_email(raw: &str, ch: char) -> bool {
+    if ch == '@' {
+        return true;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if ch == '.' && matches!(lower.as_str(), "www" | "http" | "https" | "ftp") {
+        return true;
+    }
+    if ch == ':' && matches!(lower.as_str(), "http" | "https" | "ftp" | "localhost") {
+        return true;
+    }
+    false
+}
+
+fn is_url_or_email_body_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(
+            ch,
+            '.' | ':' | '/' | '@' | '-' | '_' | '?' | '=' | '&' | '#' | '%' | '~' | '+'
+        )
+}
+
+fn compose_url_or_email(raw: &str) -> (String, Vec<Candidate>, Vec<usize>) {
+    let cands = vec![Candidate {
+        text: raw.to_string(),
+        pinyin: String::new(),
+        annotation: "网址/邮箱".to_string(),
+    }];
+    let spans = vec![raw.chars().count()];
+    (raw.to_string(), cands, spans)
+}
+
+/// `v` 数字大写、金额大写、日期转换与实时算式计算器
+fn compose_v_expr(raw: &str) -> (String, Vec<Candidate>, Vec<usize>) {
+    let expr = raw.strip_prefix("v'").or_else(|| raw.strip_prefix('v')).unwrap_or(raw);
+    let mut results: Vec<Candidate> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if expr.is_empty() {
+        results.push(Candidate {
+            text: raw.to_string(),
+            pinyin: String::new(),
+            annotation: "输入数字/算式".to_string(),
+        });
+        return (raw.to_string(), results, vec![raw.chars().count()]);
+    }
+
+    // 1. 日期格式转换（如 v2026.12.12 / v2026-12-12 / v2026/12/12）
+    for cand in format_v_date(expr) {
+        if seen.insert(cand.text.clone()) {
+            results.push(cand);
+        }
+    }
+
+    // 2. 纯数字 / 小数：中文小写、中文大写与人民币大写金额
+    if is_plain_decimal(expr) {
+        for cand in format_v_number(expr) {
+            if seen.insert(cand.text.clone()) {
+                results.push(cand);
+            }
+        }
+    } else if has_math_operator(expr) {
+        // 3. 实时算式计算器（如 v1+2*3、v(50+30)/4、v2^10）
+        if let Some(val) = eval_math_expr(expr) {
+            if let Some(res_str) = format_calc_number(val) {
+                if seen.insert(res_str.clone()) {
+                    results.push(Candidate {
+                        text: res_str.clone(),
+                        pinyin: String::new(),
+                        annotation: "计算结果".to_string(),
+                    });
+                }
+                let eq = format!("{expr}={res_str}");
+                if seen.insert(eq.clone()) {
+                    results.push(Candidate {
+                        text: eq,
+                        pinyin: String::new(),
+                        annotation: "算式".to_string(),
+                    });
+                }
+                if is_plain_decimal(&res_str) && !res_str.starts_with('-') {
+                    for cand in format_v_number(&res_str) {
+                        if seen.insert(cand.text.clone()) {
+                            results.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. 兜底输出原始表达式本身
+    if seen.insert(expr.to_string()) {
+        results.push(Candidate {
+            text: expr.to_string(),
+            pinyin: String::new(),
+            annotation: "原文".to_string(),
+        });
+    }
+
+    let spans = vec![raw.chars().count(); results.len()];
+    (raw.to_string(), results, spans)
+}
+
+fn is_plain_decimal(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut dots = 0usize;
+    let mut digits_before = 0usize;
+    let mut digits_after = 0usize;
+    for ch in s.chars() {
+        if ch == '.' {
+            dots += 1;
+            if dots > 1 {
+                return false;
+            }
+        } else if ch.is_ascii_digit() {
+            if dots == 0 {
+                digits_before += 1;
+            } else {
+                digits_after += 1;
+            }
+        } else {
+            return false;
+        }
+    }
+    digits_before > 0 && (dots == 0 || digits_after > 0)
+}
+
+fn has_math_operator(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')'))
+}
+
+fn format_v_date(expr: &str) -> Vec<Candidate> {
+    let sep = if expr.matches('.').count() == 2 && !expr.contains(['-', '/']) {
+        '.'
+    } else if expr.matches('-').count() == 2 && !expr.contains(['.', '/']) {
+        '-'
+    } else if expr.matches('/').count() == 2 && !expr.contains(['.', '-']) {
+        '/'
+    } else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = expr.split(sep).collect();
+    if parts.len() != 3 || parts[0].len() != 4 {
+        return Vec::new();
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        parts[0].parse::<u32>(),
+        parts[1].parse::<u32>(),
+        parts[2].parse::<u32>(),
+    ) else {
+        return Vec::new();
+    };
+    if !(1000..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Vec::new();
+    }
+
+    const CN_DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    let cn_year: String = parts[0]
+        .bytes()
+        .map(|b| CN_DIGITS[(b - b'0') as usize])
+        .collect();
+    let cn_month = int_to_cn(&month.to_string(), false);
+    let cn_day = int_to_cn(&day.to_string(), false);
+
+    vec![
+        Candidate {
+            text: format!("{year}年{month}月{day}日"),
+            pinyin: String::new(),
+            annotation: "日期".to_string(),
+        },
+        Candidate {
+            text: format!("{cn_year}年{cn_month}月{cn_day}日"),
+            pinyin: String::new(),
+            annotation: "中文日期".to_string(),
+        },
+        Candidate {
+            text: format!("{year:04}-{month:02}-{day:02}"),
+            pinyin: String::new(),
+            annotation: "标准日期".to_string(),
+        },
+    ]
+}
+
+fn format_v_number(expr: &str) -> Vec<Candidate> {
+    let (int_raw, frac_opt) = match expr.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (expr, None),
+    };
+    let int_trimmed = int_raw.trim_start_matches('0');
+    let int_clean = if int_trimmed.is_empty() { "0" } else { int_trimmed };
+    if int_clean.len() > 16 {
+        return Vec::new();
+    }
+
+    const LOWER_DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    const UPPER_DIGITS: [char; 10] = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
+
+    let mut lower = int_to_cn(int_clean, false);
+    let mut upper = int_to_cn(int_clean, true);
+    if let Some(frac) = frac_opt {
+        lower.push('点');
+        upper.push('点');
+        for b in frac.bytes() {
+            let d = (b - b'0') as usize;
+            lower.push(LOWER_DIGITS[d]);
+            upper.push(UPPER_DIGITS[d]);
+        }
+    }
+
+    let mut out = vec![
+        Candidate {
+            text: lower,
+            pinyin: String::new(),
+            annotation: "小写数字".to_string(),
+        },
+        Candidate {
+            text: upper,
+            pinyin: String::new(),
+            annotation: "大写数字".to_string(),
+        },
+    ];
+
+    if let Some(rmb) = format_rmb_uppercase(int_clean, frac_opt) {
+        out.push(Candidate {
+            text: rmb,
+            pinyin: String::new(),
+            annotation: "人民币大写".to_string(),
+        });
+    }
+    out
+}
+
+fn int_to_cn(digits: &str, upper: bool) -> String {
+    if digits == "0" {
+        return "零".to_string();
+    }
+    let chars: &[char; 10] = if upper {
+        &['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
+    } else {
+        &['零', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+    };
+    let small_units: &[&str; 4] = if upper {
+        &["", "拾", "佰", "仟"]
+    } else {
+        &["", "十", "百", "千"]
+    };
+    let big_units: &[&str; 4] = &["", "万", "亿", "兆"];
+
+    let bytes = digits.as_bytes();
+    let len = bytes.len();
+    let sections = (len + 3) / 4;
+    let mut out = String::new();
+    let mut need_zero = false;
+
+    for sec_idx in (0..sections).rev() {
+        let end = len - sec_idx * 4;
+        let start = end.saturating_sub(4);
+        let sec = &bytes[start..end];
+        let sec_val_nonzero = sec.iter().any(|&b| b != b'0');
+
+        if !sec_val_nonzero {
+            if !out.is_empty() {
+                need_zero = true;
+            }
+            continue;
+        }
+
+        let mut sec_str = String::new();
+        let mut sec_zero = false;
+        for (i, &b) in sec.iter().enumerate() {
+            let d = (b - b'0') as usize;
+            let unit_pos = sec.len() - 1 - i;
+            if d == 0 {
+                if !sec_str.is_empty() {
+                    sec_zero = true;
+                } else {
+                    need_zero = true;
+                }
+            } else {
+                if need_zero || sec_zero {
+                    if !out.is_empty() || !sec_str.is_empty() {
+                        sec_str.push('零');
+                    }
+                    need_zero = false;
+                    sec_zero = false;
+                }
+                // 小写数字在首位为 "一十..." 且小于二十时简化为 "十..."
+                if !upper && out.is_empty() && sec_str.is_empty() && d == 1 && unit_pos == 1 {
+                    sec_str.push_str(small_units[unit_pos]);
+                } else {
+                    sec_str.push(chars[d]);
+                    sec_str.push_str(small_units[unit_pos]);
+                }
+            }
+        }
+        out.push_str(&sec_str);
+        out.push_str(big_units[sec_idx]);
+        need_zero = sec.last() == Some(&b'0');
+    }
+
+    if out.is_empty() {
+        "零".to_string()
+    } else {
+        out
+    }
+}
+
+fn format_rmb_uppercase(int_clean: &str, frac_opt: Option<&str>) -> Option<String> {
+    const UPPER_DIGITS: [char; 10] = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
+    let jiao = frac_opt
+        .and_then(|f| f.as_bytes().first().copied())
+        .map(|b| (b - b'0') as usize)
+        .unwrap_or(0);
+    let fen = frac_opt
+        .and_then(|f| f.as_bytes().get(1).copied())
+        .map(|b| (b - b'0') as usize)
+        .unwrap_or(0);
+
+    let mut out = String::new();
+    if int_clean != "0" || (jiao == 0 && fen == 0) {
+        out.push_str(&int_to_cn(int_clean, true));
+        out.push('元');
+    }
+
+    if jiao == 0 && fen == 0 {
+        out.push('整');
+        return Some(out);
+    }
+
+    if jiao > 0 {
+        out.push(UPPER_DIGITS[jiao]);
+        out.push('角');
+    } else if int_clean != "0" {
+        out.push('零');
+    }
+    if fen > 0 {
+        out.push(UPPER_DIGITS[fen]);
+        out.push('分');
+    }
+    Some(out)
+}
+
+fn eval_math_expr(expr: &str) -> Option<f64> {
+    struct ExprParser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+
+    impl<'a> ExprParser<'a> {
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.pos).copied()
+        }
+
+        fn parse_expr(&mut self) -> Option<f64> {
+            let mut left = self.parse_term()?;
+            while let Some(op @ (b'+' | b'-')) = self.peek() {
+                self.pos += 1;
+                let right = self.parse_term()?;
+                left = if op == b'+' { left + right } else { left - right };
+            }
+            Some(left)
+        }
+
+        fn parse_term(&mut self) -> Option<f64> {
+            let mut left = self.parse_power()?;
+            while let Some(op @ (b'*' | b'/' | b'%')) = self.peek() {
+                self.pos += 1;
+                let right = self.parse_power()?;
+                left = match op {
+                    b'*' => left * right,
+                    b'/' => {
+                        if right == 0.0 {
+                            return None;
+                        }
+                        left / right
+                    }
+                    b'%' => {
+                        if right == 0.0 {
+                            return None;
+                        }
+                        left % right
+                    }
+                    _ => unreachable!(),
+                };
+            }
+            Some(left)
+        }
+
+        fn parse_power(&mut self) -> Option<f64> {
+            let base = self.parse_unary()?;
+            if self.peek() == Some(b'^') {
+                self.pos += 1;
+                let exp = self.parse_power()?;
+                Some(base.powf(exp))
+            } else {
+                Some(base)
+            }
+        }
+
+        fn parse_unary(&mut self) -> Option<f64> {
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    self.parse_unary()
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    Some(-self.parse_unary()?)
+                }
+                _ => self.parse_primary(),
+            }
+        }
+
+        fn parse_primary(&mut self) -> Option<f64> {
+            if self.peek() == Some(b'(') {
+                self.pos += 1;
+                let val = self.parse_expr()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return Some(val);
+            }
+            let start = self.pos;
+            let mut saw_digit = false;
+            let mut saw_dot = false;
+            while let Some(b) = self.peek() {
+                if b.is_ascii_digit() {
+                    saw_digit = true;
+                    self.pos += 1;
+                } else if b == b'.' && !saw_dot {
+                    saw_dot = true;
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if !saw_digit {
+                return None;
+            }
+            std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .parse::<f64>()
+                .ok()
+        }
+    }
+
+    let mut parser = ExprParser {
+        bytes: expr.as_bytes(),
+        pos: 0,
+    };
+    let val = parser.parse_expr()?;
+    if parser.pos != parser.bytes.len() || !val.is_finite() {
+        return None;
+    }
+    Some(val)
+}
+
+fn format_calc_number(val: f64) -> Option<String> {
+    if !val.is_finite() {
+        return None;
+    }
+    if (val - val.round()).abs() < 1e-9 && val.abs() < 1e15 {
+        let rounded = val.round() as i64;
+        return Some(if rounded == 0 {
+            "0".to_string()
+        } else {
+            rounded.to_string()
+        });
+    }
+    let formatted = format!("{val:.10}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    Some(if trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    })
+}
+
 fn detect_default_user_dict_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -2493,5 +3220,103 @@ mod tests {
         engine.clear_context();
         let vs_st = type_str(&mut engine, "vscode");
         assert!(vs_st.candidates.iter().any(|c| c.text == "VSCode"));
+    }
+
+    #[test]
+    fn supports_v_mode_calculator_numbers_and_date() {
+        let mut engine = new_starter_engine();
+
+        // 1. 算式计算：v(50+30)/4 -> 20
+        let calc = type_str(&mut engine, "v(50+30)/4");
+        assert_eq!(calc.candidates[0].text, "20");
+        assert_eq!(calc.candidates[0].annotation, "计算结果");
+        assert_eq!(calc.candidates[1].text, "(50+30)/4=20");
+        let commit_calc = engine.process_key(KeyEvent::Space);
+        assert_eq!(commit_calc.committed_text.as_deref(), Some("20"));
+
+        // 2. 乘方与优先级：v1+2^3*2 -> 17
+        let calc2 = type_str(&mut engine, "v1+2^3*2");
+        assert_eq!(calc2.candidates[0].text, "17");
+        engine.clear_context();
+
+        // 3. 数字与人民币大写：v'34.56 / v0123
+        let num = type_str(&mut engine, "v'34.56");
+        assert_eq!(num.candidates[0].text, "三十四点五六");
+        assert_eq!(num.candidates[1].text, "叁拾肆点伍陆");
+        assert_eq!(num.candidates[2].text, "叁拾肆元伍角陆分");
+        engine.clear_context();
+
+        let num2 = type_str(&mut engine, "v0123");
+        assert_eq!(num2.candidates[0].text, "一百二十三");
+        assert_eq!(num2.candidates[1].text, "壹佰贰拾叁");
+        assert_eq!(num2.candidates[2].text, "壹佰贰拾叁元整");
+        engine.clear_context();
+
+        // 4. 日期转换：v2026.12.12
+        let date_st = type_str(&mut engine, "v2026.12.12");
+        assert_eq!(date_st.candidates[0].text, "2026年12月12日");
+        assert_eq!(date_st.candidates[1].text, "二〇二六年十二月十二日");
+    }
+
+    #[test]
+    fn supports_word_to_char_brackets_and_custom_phrases() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str("尴尬\tgan ga\t150000\n你好\tni hao\t200000\n");
+        dict.load_custom_phrases_str("yx=1,carl@example.com\ndz=2,北京市朝阳区\n");
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        // 1. 以词定字：[ 取首字、] 取末字，且未破坏空缓冲下的中文书括号 【】
+        let _ = type_str(&mut engine, "ganga");
+        let first = engine.process_key(KeyEvent::Char('['));
+        assert_eq!(first.committed_text.as_deref(), Some("尴"));
+        assert!(first.raw_input.is_empty());
+
+        let _ = type_str(&mut engine, "ganga");
+        let last = engine.process_key(KeyEvent::Char(']'));
+        assert_eq!(last.committed_text.as_deref(), Some("尬"));
+
+        let bracket = engine.process_key(KeyEvent::Char('['));
+        assert_eq!(bracket.committed_text.as_deref(), Some("【"));
+
+        // 2. 自定义短语（支持指定首位 / 第 2 位）
+        let yx_st = type_str(&mut engine, "yx");
+        assert_eq!(yx_st.candidates[0].text, "carl@example.com");
+        assert_eq!(yx_st.candidates[0].annotation, "短语");
+        engine.clear_context();
+
+        let dz_st = type_str(&mut engine, "dz");
+        assert_eq!(dz_st.candidates[1].text, "北京市朝阳区");
+    }
+
+    #[test]
+    fn supports_url_email_mode_and_smart_digit_punctuation() {
+        let mut engine = new_starter_engine();
+
+        // 1. 数字后紧跟 '.' / ':' 输出半角，中文后仍输出全角 '。' / '：'
+        let d = engine.process_key(KeyEvent::Char('3'));
+        assert!(!d.handled);
+        let dot = engine.process_key(KeyEvent::Char('.'));
+        assert!(dot.handled);
+        assert_eq!(dot.committed_text.as_deref(), Some("."));
+
+        let d2 = engine.process_key(KeyEvent::Char('1'));
+        assert!(!d2.handled);
+        let colon = engine.process_key(KeyEvent::Char(':'));
+        assert_eq!(colon.committed_text.as_deref(), Some(":"));
+
+        let _ = type_str(&mut engine, "nihao");
+        let cn_dot = engine.process_key(KeyEvent::Char('.'));
+        assert_eq!(cn_dot.committed_text.as_deref(), Some("你好。"));
+
+        // 2. 网址与邮箱自动识别保持半角标点
+        let url_st = type_str(&mut engine, "www.GitHub.com");
+        assert_eq!(url_st.candidates[0].text, "www.GitHub.com");
+        let url_commit = engine.process_key(KeyEvent::Space);
+        assert_eq!(url_commit.committed_text.as_deref(), Some("www.GitHub.com"));
+
+        let email_st = type_str(&mut engine, "carl@Example.com");
+        assert_eq!(email_st.candidates[0].text, "carl@Example.com");
+        let email_commit = engine.process_key(KeyEvent::Space);
+        assert_eq!(email_commit.committed_text.as_deref(), Some("carl@Example.com"));
     }
 }

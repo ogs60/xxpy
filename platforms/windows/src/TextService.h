@@ -51,6 +51,7 @@ private:
     bool MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const;
     bool PredictEaten(WPARAM wParam) const;
     bool DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint);
+    bool ApplyEngineJson(ITfContext* pic, char* json);
     void OnCandidateClicked(int index);
     void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
@@ -78,4 +79,6 @@ private:
     // Shift 单击切换中英：记录按下时是否“干净”（无其他键参与）。
     bool shiftDown_ = false;
     bool shiftTapClean_ = false;
+    // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
+    bool afterDigit_ = false;
 };

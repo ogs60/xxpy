@@ -1,6 +1,7 @@
 #include "TextService.h"
 #include <shlobj.h>
 #include <cstdint>
+#include <cwctype>
 
 extern "C" {
 #include "xiaoxiong.h"
@@ -123,6 +124,7 @@ STDMETHODIMP CTextService::Deactivate() {
     }
     if (engine_) xx_engine_reset(engine_);
     state_ = EngineState{};
+    afterDigit_ = false;
     if (threadMgr_) {
         ITfKeystrokeMgr* keyMgr = nullptr;
         if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
@@ -264,12 +266,80 @@ POINT CTextService::AnchorPoint(ITfContext* pic, TfEditCookie ec) {
     return pt;
 }
 
+static bool EqualsAsciiCaseInsensitive(const std::wstring& s, const wchar_t* lit) {
+    size_t i = 0;
+    while (lit[i] != L'\0') {
+        if (i >= s.size() || std::towlower(s[i]) != lit[i]) return false;
+        ++i;
+    }
+    return i == s.size();
+}
+
+static bool StartsWithAsciiCaseInsensitive(const std::wstring& s, const wchar_t* prefix) {
+    size_t i = 0;
+    while (prefix[i] != L'\0') {
+        if (i >= s.size() || std::towlower(s[i]) != prefix[i]) return false;
+        ++i;
+    }
+    return true;
+}
+
+static bool IsVSpecialInput(const std::wstring& raw) {
+    if (raw.empty()) return false;
+    if (raw.size() == 1) return raw[0] == L'v' || raw[0] == L'V';
+    return (raw[0] == L'v' || raw[0] == L'V') && !std::iswalpha(raw[1]);
+}
+
+static bool IsUrlOrEmailRaw(const std::wstring& raw) {
+    return raw.find(L'@') != std::wstring::npos ||
+           raw.find(L"://") != std::wstring::npos ||
+           StartsWithAsciiCaseInsensitive(raw, L"www.") ||
+           StartsWithAsciiCaseInsensitive(raw, L"http:") ||
+           StartsWithAsciiCaseInsensitive(raw, L"https:") ||
+           StartsWithAsciiCaseInsensitive(raw, L"ftp:") ||
+           StartsWithAsciiCaseInsensitive(raw, L"localhost:");
+}
+
+static bool ShouldEnterUrlOrEmail(const std::wstring& raw, WCHAR ch) {
+    if (raw.empty() || IsVSpecialInput(raw)) return false;
+    if (ch == L'@') return true;
+    if (ch == L'.' &&
+        (EqualsAsciiCaseInsensitive(raw, L"www") ||
+         EqualsAsciiCaseInsensitive(raw, L"http") ||
+         EqualsAsciiCaseInsensitive(raw, L"https") ||
+         EqualsAsciiCaseInsensitive(raw, L"ftp"))) {
+        return true;
+    }
+    if (ch == L':' &&
+        (EqualsAsciiCaseInsensitive(raw, L"http") ||
+         EqualsAsciiCaseInsensitive(raw, L"https") ||
+         EqualsAsciiCaseInsensitive(raw, L"ftp") ||
+         EqualsAsciiCaseInsensitive(raw, L"localhost"))) {
+        return true;
+    }
+    return false;
+}
+
+static bool IsUrlOrEmailBodyChar(WCHAR ch) {
+    return (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'z') ||
+           (ch >= L'A' && ch <= L'Z') || ch == L'.' || ch == L':' ||
+           ch == L'/' || ch == L'@' || ch == L'-' || ch == L'_' ||
+           ch == L'?' || ch == L'=' || ch == L'&' || ch == L'#' ||
+           ch == L'%' || ch == L'~' || ch == L'+';
+}
+
+static bool IsVExprChar(WCHAR ch) {
+    return (ch >= L'0' && ch <= L'9') || ch == L'+' || ch == L'-' ||
+           ch == L'*' || ch == L'/' || ch == L'(' || ch == L')' ||
+           ch == L'.' || ch == L'^' || ch == L'%';
+}
+
 static std::wstring CandidateHeader(const EngineState& st) {
     static const struct {
         const wchar_t* raw;
         const wchar_t* title;
     } kVHeaders[] = {
-        { L"v",  L"v · 特殊菜单 (按1-9选择, -=翻页)" },
+        { L"v",  L"v · 特殊菜单 (1-9选符号, 0/(/'算式数字)" },
         { L"v1", L"v1 · 标点符号 (-=翻页)" },
         { L"v2", L"v2 · 数字序号 (-=翻页)" },
         { L"v3", L"v3 · 数学单位 (-=翻页)" },
@@ -283,12 +353,19 @@ static std::wstring CandidateHeader(const EngineState& st) {
     for (const auto& entry : kVHeaders) {
         if (st.rawInput == entry.raw) return entry.title;
     }
+    if (IsVSpecialInput(st.rawInput)) {
+        return st.rawInput + L" · 算式/大写/日期 (空格上屏)";
+    }
+    if (IsUrlOrEmailRaw(st.rawInput)) {
+        return st.rawInput + L" · 网址/邮箱";
+    }
     return st.rawInput;
 }
 
 // 把核心状态应用到文档与候选窗。
 void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
     state_ = st;
+    afterDigit_ = false;
     POINT anchor = { 100, 100 };
     bool needAnchor = !st.preedit.empty() || AssocShowing();
     RequestEdit(pic, true, [&](TfEditCookie ec) -> HRESULT {
@@ -406,11 +483,14 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
     if (ch >= L'a' && ch <= L'z') return true;
     if (ch >= L'A' && ch <= L'Z') return true;
     if (Composing()) {
-        // 数字选词 (1..5)、- = 翻页、' 分词及中文标点；v 菜单下放行 6..9 直达 v6..v9
+        if (IsUrlOrEmailRaw(state_.rawInput) || ShouldEnterUrlOrEmail(state_.rawInput, ch)) {
+            if (IsUrlOrEmailBodyChar(ch)) return true;
+        }
+        if (IsVSpecialInput(state_.rawInput)) {
+            if (IsVExprChar(ch) || ch == L'=' || ch == L'\'') return true;
+        }
+        // 数字选词 (1..5)、- = 翻页、' 分词及中文标点（含 [ / ] 以词定字）
         if ((ch >= L'1' && ch <= L'5') || ch == L'-' || ch == L'=' || ch == L'\'')
-            return true;
-        if ((state_.rawInput == L"v" || state_.rawInput == L"V") &&
-            ch >= L'6' && ch <= L'9')
             return true;
         return IsCnMappedPunct(ch);
     }
@@ -421,6 +501,9 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
             return true;
         }
         return IsCnMappedPunct(ch);
+    }
+    if (afterDigit_ && (ch == L'.' || ch == L':')) {
+        return false; // 数字后紧跟 '.' / ':' 透传为半角小数点/冒号
     }
     return IsCnMappedPunct(ch);
 }
@@ -438,22 +521,15 @@ void CTextService::DismissAssociations() {
 }
 
 void CTextService::OnCandidateClicked(int index) {
-    if (index < 0 || !activeContext_) return;
+    if (index < 0 || !activeContext_ || !engine_) return;
     if (Composing()) {
-        DispatchKey(activeContext_, XX_KEY_CHAR, (uint32_t)(L'1' + index));
+        ApplyEngineJson(activeContext_, xx_engine_select_candidate(engine_, (uint32_t)index));
     } else if (AssocShowing()) {
         DispatchKey(activeContext_, XX_KEY_SELECT_ASSOC, (uint32_t)index);
     }
 }
 
-bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint) {
-    if (!engine_) return false;
-    if (pic && pic != activeContext_) {
-        if (activeContext_) activeContext_->Release();
-        activeContext_ = pic;
-        activeContext_->AddRef();
-    }
-    char* json = xx_engine_process_key(engine_, keyKind, codepoint);
+bool CTextService::ApplyEngineJson(ITfContext* pic, char* json) {
     if (!json) return false;
     EngineState st;
     bool ok = ParseEngineState(json, st);
@@ -469,8 +545,29 @@ bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codep
     return true;
 }
 
+bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint) {
+    if (!engine_) return false;
+    if (pic && pic != activeContext_) {
+        if (activeContext_) activeContext_->Release();
+        activeContext_ = pic;
+        activeContext_->AddRef();
+    }
+    return ApplyEngineJson(pic, xx_engine_process_key(engine_, keyKind, codepoint));
+}
+
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) {
     bool eat = PredictEaten(wParam);
+    if (!IsModifierVk(wParam)) {
+        if (!eat && !Composing() && !AssocShowing() && state_.chineseMode &&
+            !KeyDown(VK_CONTROL) && !KeyDown(VK_MENU) &&
+            !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN) &&
+            !(GetKeyState(VK_CAPITAL) & 0x0001)) {
+            WCHAR ch = 0;
+            afterDigit_ = VkToChar(wParam, ch) && ch >= L'0' && ch <= L'9';
+        } else {
+            afterDigit_ = false;
+        }
+    }
     if (!eat && AssocShowing() && !IsModifierVk(wParam)) {
         // TSF 中 OnTestKeyDown 返回 FALSE 时系统不会再调用 OnKeyDown，需在此收起联想浮窗
         DismissAssociations();
@@ -543,6 +640,7 @@ STDMETHODIMP CTextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) {
 
 STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground) {
     if (!fForeground) {
+        afterDigit_ = false;
         DismissAssociations();
         candWnd_.Hide();
     }
@@ -553,6 +651,7 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
     if (composition_ == pComposition) {
         composition_->Release();
         composition_ = nullptr;
+        afterDigit_ = false;
         bool prevMode = state_.chineseMode;
         state_ = EngineState{};
         state_.chineseMode = prevMode;
@@ -574,6 +673,7 @@ STDMETHODIMP CTextService::OnInitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
 STDMETHODIMP CTextService::OnUninitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
 STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*) {
     if (!pdimFocus) {
+        afterDigit_ = false;
         DismissAssociations();
         if (activeContext_) {
             activeContext_->Release();
