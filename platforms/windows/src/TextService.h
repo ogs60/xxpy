@@ -53,6 +53,9 @@ private:
     bool DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint);
     bool ApplyEngineJson(ITfContext* pic, char* json);
     void OnCandidateClicked(int index);
+    void CycleShuangpinScheme(ITfContext* pic);
+    void LoadShuangpinSetting();
+    void SaveShuangpinSetting() const;
     void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
     void InitEngine();
@@ -81,4 +84,6 @@ private:
     bool shiftTapClean_ = false;
     // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
     bool afterDigit_ = false;
+    // 当前双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）。
+    uint32_t shuangpinScheme_ = 0;
 };

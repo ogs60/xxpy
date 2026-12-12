@@ -24,10 +24,26 @@ struct EngineState: Decodable {
 /// 进程内共享内核实例：主线程先用内置词库毫秒级启动（防止 macOS TIS 切换握手超时），后台异步加载 55 万词库后无缝切换
 final class EngineService {
     static let shared = EngineService()
+    static let shuangpinSchemes: [(id: UInt32, title: String)] = [
+        (XX_SHUANGPIN_FULL, "全拼"),
+        (XX_SHUANGPIN_XIAOHE, "小鹤双拼"),
+        (XX_SHUANGPIN_ZIRANMA, "自然码双拼"),
+        (XX_SHUANGPIN_MICROSOFT, "微软双拼"),
+        (XX_SHUANGPIN_SOGOU, "搜狗双拼"),
+    ]
+    private static let shuangpinPrefKey = "shuangpin_scheme"
+
     private(set) var engine: OpaquePointer?
+    private(set) var shuangpinScheme: UInt32 = XX_SHUANGPIN_FULL
 
     private init() {
+        let saved = UInt32(max(0, UserDefaults.standard.integer(forKey: Self.shuangpinPrefKey)))
+        shuangpinScheme = saved <= XX_SHUANGPIN_SOGOU ? saved : XX_SHUANGPIN_FULL
+
         engine = xx_engine_new()
+        if let engine {
+            xx_engine_set_shuangpin(engine, shuangpinScheme)
+        }
 
         let userDictPath: String? = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
@@ -56,11 +72,26 @@ final class EngineService {
                         _ = xx_engine_set_user_dict(fullEngine, cPath)
                     }
                 }
+                let scheme = self?.shuangpinScheme ?? XX_SHUANGPIN_FULL
+                xx_engine_set_shuangpin(fullEngine, scheme)
                 DispatchQueue.main.async {
                     self?.installFullEngineWhenIdle(fullEngine)
                 }
             }
         }
+    }
+
+    func setShuangpinScheme(_ scheme: UInt32) {
+        let valid = scheme <= XX_SHUANGPIN_SOGOU ? scheme : XX_SHUANGPIN_FULL
+        shuangpinScheme = valid
+        UserDefaults.standard.set(Int(valid), forKey: Self.shuangpinPrefKey)
+        if let engine {
+            xx_engine_set_shuangpin(engine, valid)
+        }
+    }
+
+    func currentShuangpinTitle() -> String {
+        Self.shuangpinSchemes.first(where: { $0.id == shuangpinScheme })?.title ?? "全拼"
     }
 
     private func installFullEngineWhenIdle(_ fullEngine: OpaquePointer) {
@@ -76,6 +107,7 @@ final class EngineService {
         }
         let old = engine
         engine = fullEngine
+        xx_engine_set_shuangpin(fullEngine, shuangpinScheme)
         if let old {
             xx_engine_free(old)
         }
@@ -131,6 +163,32 @@ final class XiaoXiongInputController: IMKInputController {
         panel.hide()
     }
 
+    override func menu() -> NSMenu! {
+        let m = NSMenu(title: "小熊拼音")
+        let current = EngineService.shared.shuangpinScheme
+        for itemInfo in EngineService.shuangpinSchemes {
+            let item = NSMenuItem(
+                title: itemInfo.title,
+                action: #selector(selectShuangpinScheme(_:)),
+                keyEquivalent: ""
+            )
+            item.tag = Int(itemInfo.id)
+            item.state = (itemInfo.id == current) ? .on : .off
+            item.target = self
+            m.addItem(item)
+        }
+        return m
+    }
+
+    @objc private func selectShuangpinScheme(_ sender: NSMenuItem) {
+        let scheme = UInt32(max(0, sender.tag))
+        EngineService.shared.setShuangpinScheme(scheme)
+        if let client = client() {
+            let rect = cursorRect(for: client)
+            panel.showToast("小熊拼音 · \(EngineService.shared.currentShuangpinTitle())", cursorRect: rect)
+        }
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, let engine = EngineService.shared.engine else {
             return false
@@ -145,6 +203,19 @@ final class XiaoXiongInputController: IMKInputController {
             return false
         }
         pendingShiftTap = false
+
+        // Ctrl+Shift+D 循环切换全拼/双拼方案（与 Windows 端一致）
+        let relevantMods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if relevantMods == [.control, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "d" {
+            let next = (EngineService.shared.shuangpinScheme + 1) % 5
+            EngineService.shared.setShuangpinScheme(next)
+            if let client = sender as? IMKTextInput {
+                let rect = cursorRect(for: client)
+                panel.showToast("小熊拼音 · \(EngineService.shared.currentShuangpinTitle())", cursorRect: rect)
+            }
+            return true
+        }
 
         // 忽略 Cmd / Ctrl / Option 快捷键
         let mods = event.modifierFlags.intersection([.command, .control, .option])

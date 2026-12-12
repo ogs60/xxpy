@@ -7,4 +7,4 @@ pub mod pinyin;
 
 pub use dict::{AssocEntry, DictEntry, Dictionary, EnglishEntry};
 pub use engine::{Candidate, EngineConfig, InputState, KeyEvent, PinyinEngine};
-pub use pinyin::FuzzyConfig;
+pub use pinyin::{FuzzyConfig, ShuangpinScheme};

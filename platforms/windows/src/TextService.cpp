@@ -56,6 +56,9 @@ void CTextService::InitEngine() {
         std::wstring userPath = dir + L"\\user.tsv";
         xx_engine_set_user_dict(engine_, WideToUtf8(userPath).c_str());
     }
+
+    LoadShuangpinSetting();
+    xx_engine_set_shuangpin(engine_, shuangpinScheme_);
 }
 
 // ---------- lifecycle ----------
@@ -109,6 +112,7 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
     InitEngine();
     candWnd_.Create(g_hInst);
     candWnd_.SetClickHandler([this](int idx) { OnCandidateClicked(idx); });
+    candWnd_.SetRightClickHandler([this]() { CycleShuangpinScheme(activeContext_); });
     return S_OK;
 }
 
@@ -334,30 +338,56 @@ static bool IsVExprChar(WCHAR ch) {
            ch == L'.' || ch == L'^' || ch == L'%';
 }
 
-static std::wstring CandidateHeader(const EngineState& st) {
-    static const struct {
-        const wchar_t* raw;
-        const wchar_t* title;
-    } kVHeaders[] = {
-        { L"v",  L"v · 特殊菜单 (1-9选符号, 0/(/'算式数字)" },
-        { L"v1", L"v1 · 标点符号 (-=翻页)" },
-        { L"v2", L"v2 · 数字序号 (-=翻页)" },
-        { L"v3", L"v3 · 数学单位 (-=翻页)" },
-        { L"v4", L"v4 · 日文平假名 (-=翻页)" },
-        { L"v5", L"v5 · 日文片假名 (-=翻页)" },
-        { L"v6", L"v6 · 希腊/拉丁 (-=翻页)" },
-        { L"v7", L"v7 · 俄文字母 (-=翻页)" },
-        { L"v8", L"v8 · 拼音/注音 (-=翻页)" },
-        { L"v9", L"v9 · 制表符 (-=翻页)" },
-    };
-    for (const auto& entry : kVHeaders) {
-        if (st.rawInput == entry.raw) return entry.title;
+static const wchar_t* ShuangpinName(uint32_t scheme) {
+    switch (scheme) {
+    case XX_SHUANGPIN_XIAOHE:    return L"小鹤双拼";
+    case XX_SHUANGPIN_ZIRANMA:   return L"自然码双拼";
+    case XX_SHUANGPIN_MICROSOFT: return L"微软双拼";
+    case XX_SHUANGPIN_SOGOU:     return L"搜狗双拼";
+    default:                     return L"全拼";
     }
-    if (IsVSpecialInput(st.rawInput)) {
-        return st.rawInput + L" · 算式/大写/日期 (空格上屏)";
+}
+
+static const wchar_t* ShuangpinShortTag(uint32_t scheme) {
+    switch (scheme) {
+    case XX_SHUANGPIN_XIAOHE:    return L"小鹤";
+    case XX_SHUANGPIN_ZIRANMA:   return L"自然码";
+    case XX_SHUANGPIN_MICROSOFT: return L"微软";
+    case XX_SHUANGPIN_SOGOU:     return L"搜狗";
+    default:                     return L"";
+    }
+}
+
+static std::wstring CandidateHeader(const EngineState& st, uint32_t shuangpinScheme) {
+    if (shuangpinScheme == XX_SHUANGPIN_FULL) {
+        static const struct {
+            const wchar_t* raw;
+            const wchar_t* title;
+        } kVHeaders[] = {
+            { L"v",  L"v · 特殊菜单 (1-9选符号, 0/(/'算式数字)" },
+            { L"v1", L"v1 · 标点符号 (-=翻页)" },
+            { L"v2", L"v2 · 数字序号 (-=翻页)" },
+            { L"v3", L"v3 · 数学单位 (-=翻页)" },
+            { L"v4", L"v4 · 日文平假名 (-=翻页)" },
+            { L"v5", L"v5 · 日文片假名 (-=翻页)" },
+            { L"v6", L"v6 · 希腊/拉丁 (-=翻页)" },
+            { L"v7", L"v7 · 俄文字母 (-=翻页)" },
+            { L"v8", L"v8 · 拼音/注音 (-=翻页)" },
+            { L"v9", L"v9 · 制表符 (-=翻页)" },
+        };
+        for (const auto& entry : kVHeaders) {
+            if (st.rawInput == entry.raw) return entry.title;
+        }
+        if (IsVSpecialInput(st.rawInput)) {
+            return st.rawInput + L" · 算式/大写/日期 (空格上屏)";
+        }
     }
     if (IsUrlOrEmailRaw(st.rawInput)) {
         return st.rawInput + L" · 网址/邮箱";
+    }
+    const wchar_t* tag = ShuangpinShortTag(shuangpinScheme);
+    if (tag[0] != L'\0') {
+        return st.rawInput + L" · " + tag + L" (Ctrl+Shift+D切换)";
     }
     return st.rawInput;
 }
@@ -389,7 +419,7 @@ void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
     });
 
     if (!st.preedit.empty()) {
-        candWnd_.Show(CandidateHeader(st), st.candidates, st.highlightedIndex,
+        candWnd_.Show(CandidateHeader(st, shuangpinScheme_), st.candidates, st.highlightedIndex,
                       st.page, st.totalPages, anchor);
     } else if (AssocShowing()) {
         // 联想态下不蓝底高亮第 1 项（空格保留给普通空格键），按 1-5 或鼠标点击均可连续选词
@@ -461,8 +491,15 @@ bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint)
     return true;
 }
 
+static bool IsShuangpinCycleHotkey(WPARAM wParam) {
+    return wParam == 'D' &&
+           KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT) &&
+           !KeyDown(VK_MENU) && !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
+}
+
 // OnTestKeyDown 不能调用引擎（会改状态），按当前状态精准预测是否吃键（必须与核心一致）。
 bool CTextService::PredictEaten(WPARAM wParam) const {
+    if (IsShuangpinCycleHotkey(wParam)) return true;
     if (KeyDown(VK_CONTROL) || KeyDown(VK_MENU) ||
         KeyDown(VK_LWIN) || KeyDown(VK_RWIN))
         return false;
@@ -483,10 +520,11 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
     if (ch >= L'a' && ch <= L'z') return true;
     if (ch >= L'A' && ch <= L'Z') return true;
     if (Composing()) {
+        bool allowVSpecial = (shuangpinScheme_ == XX_SHUANGPIN_FULL);
         if (IsUrlOrEmailRaw(state_.rawInput) || ShouldEnterUrlOrEmail(state_.rawInput, ch)) {
             if (IsUrlOrEmailBodyChar(ch)) return true;
         }
-        if (IsVSpecialInput(state_.rawInput)) {
+        if (allowVSpecial && IsVSpecialInput(state_.rawInput)) {
             if (IsVExprChar(ch) || ch == L'=' || ch == L'\'') return true;
         }
         // 数字选词 (1..5)、- = 翻页、' 分词及中文标点（含 [ / ] 以词定字）
@@ -518,6 +556,55 @@ void CTextService::DismissAssociations() {
         }
         candWnd_.Hide();
     }
+}
+
+void CTextService::LoadShuangpinSetting() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\XiaoXiongPinyin", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        DWORD val = 0;
+        DWORD sz = sizeof(val);
+        DWORD type = REG_DWORD;
+        if (RegQueryValueExW(hKey, L"ShuangpinScheme", nullptr, &type, (LPBYTE)&val, &sz) == ERROR_SUCCESS &&
+            type == REG_DWORD && val <= XX_SHUANGPIN_SOGOU) {
+            shuangpinScheme_ = val;
+        }
+        RegCloseKey(hKey);
+    }
+}
+
+void CTextService::SaveShuangpinSetting() const {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\XiaoXiongPinyin", 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+        DWORD val = shuangpinScheme_;
+        RegSetValueExW(hKey, L"ShuangpinScheme", 0, REG_DWORD, (const BYTE*)&val, sizeof(val));
+        RegCloseKey(hKey);
+    }
+}
+
+void CTextService::CycleShuangpinScheme(ITfContext* pic) {
+    if (!engine_) return;
+    shuangpinScheme_ = (shuangpinScheme_ + 1) % 5;
+    SaveShuangpinSetting();
+    xx_engine_set_shuangpin(engine_, shuangpinScheme_);
+
+    if (Composing() && pic) {
+        ApplyEngineJson(pic, xx_engine_state_json(engine_));
+        return;
+    }
+
+    POINT anchor = { 200, 200 };
+    if (pic) {
+        RequestEdit(pic, false, [&](TfEditCookie ec) -> HRESULT {
+            anchor = AnchorPoint(pic, ec);
+            return S_OK;
+        });
+    } else {
+        GetCursorPos(&anchor);
+    }
+    std::wstring title = L"拼音方案已切换 (Ctrl+Shift+D / 右键候选窗)";
+    std::wstring msg = std::wstring(L"当前：") + ShuangpinName(shuangpinScheme_);
+    candWnd_.ShowToast(title, msg, anchor);
 }
 
 void CTextService::OnCandidateClicked(int index) {
@@ -590,6 +677,11 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOO
     }
     if (!PredictEaten(wParam)) {
         if (AssocShowing()) DismissAssociations();
+        return S_OK;
+    }
+    if (IsShuangpinCycleHotkey(wParam)) {
+        CycleShuangpinScheme(pic);
+        *pfEaten = TRUE;
         return S_OK;
     }
     if (AssocShowing() && !Composing()) {

@@ -31,13 +31,19 @@ bool CandidateWindow::Create(HINSTANCE hInst) {
 }
 
 void CandidateWindow::Destroy() {
+    if (hwnd_) { KillTimer(hwnd_, 1); }
     if (font_) { DeleteObject(font_); font_ = nullptr; }
     if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
     onClick_ = nullptr;
+    onRightClick_ = nullptr;
 }
 
 void CandidateWindow::SetClickHandler(std::function<void(int)> handler) {
     onClick_ = std::move(handler);
+}
+
+void CandidateWindow::SetRightClickHandler(std::function<void()> handler) {
+    onRightClick_ = std::move(handler);
 }
 
 std::wstring CandidateWindow::BuildLine() const {
@@ -59,6 +65,7 @@ void CandidateWindow::Show(const std::wstring& header,
                            int highlightedIndex, int page, int totalPages,
                            POINT anchor) {
     if (!hwnd_) return;
+    KillTimer(hwnd_, 1);
     header_ = header;
     items_ = items;
     highlighted_ = highlightedIndex;
@@ -101,8 +108,19 @@ void CandidateWindow::Show(const std::wstring& header,
     InvalidateRect(hwnd_, nullptr, TRUE);
 }
 
+void CandidateWindow::ShowToast(const std::wstring& title, const std::wstring& message, POINT anchor) {
+    if (!hwnd_) return;
+    CandidateItem item;
+    item.text = message;
+    Show(title, { item }, -1, 0, 1, anchor);
+    SetTimer(hwnd_, 1, 1400, nullptr);
+}
+
 void CandidateWindow::Hide() {
-    if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+    if (hwnd_) {
+        KillTimer(hwnd_, 1);
+        ShowWindow(hwnd_, SW_HIDE);
+    }
 }
 
 void CandidateWindow::Paint(HDC hdc) {
@@ -179,6 +197,14 @@ LRESULT CALLBACK CandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 break;
             }
         }
+        return 0;
+    }
+    if (msg == WM_RBUTTONDOWN && self && self->onRightClick_) {
+        self->onRightClick_();
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == 1 && self) {
+        self->Hide();
         return 0;
     }
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;

@@ -100,4 +100,13 @@ Java_com_xiaoxiong_inputmethod_pinyin_EngineBridge_nativeStateJson(
     return ConsumeJsonToJString(env, xx_engine_state_json(engine));
 }
 
+JNIEXPORT void JNICALL
+Java_com_xiaoxiong_inputmethod_pinyin_EngineBridge_nativeSetShuangpin(
+    JNIEnv*, jobject, jlong ptr, jint scheme) {
+    auto* engine = reinterpret_cast<XxEngine*>(ptr);
+    if (engine && scheme >= 0) {
+        xx_engine_set_shuangpin(engine, static_cast<uint32_t>(scheme));
+    }
+}
+
 } // extern "C"

@@ -22,6 +22,13 @@ typedef struct PinyinEngine XxEngine;
 #define XX_KEY_TOGGLE_ENGLISH 10u
 #define XX_KEY_SELECT_ASSOC   11u
 
+/* 双拼方案常量 */
+#define XX_SHUANGPIN_FULL      0u
+#define XX_SHUANGPIN_XIAOHE    1u
+#define XX_SHUANGPIN_ZIRANMA   2u
+#define XX_SHUANGPIN_MICROSOFT 3u
+#define XX_SHUANGPIN_SOGOU     4u
+
 /* 生命周期管理 */
 XxEngine* xx_engine_new(void);
 void xx_engine_free(XxEngine* engine);
@@ -49,6 +56,10 @@ char* xx_engine_select_candidate(XxEngine* engine, uint32_t index);
 
 /* 配置模糊音开关位掩码（bit0..bit10 对应 zh/z, ch/c, sh/s, an/ang, en/eng, in/ing, ian/iang, uan/uang, n/l, f/h, r/l） */
 void xx_engine_set_fuzzy_flags(XxEngine* engine, uint32_t flags);
+
+/* 设置全拼/双拼方案（XX_SHUANGPIN_*） */
+void xx_engine_set_shuangpin(XxEngine* engine, uint32_t scheme);
+uint32_t xx_engine_get_shuangpin(const XxEngine* engine);
 
 /* 释放由本库分配的 C 字符串 */
 void xx_string_free(char* s);

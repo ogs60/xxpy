@@ -56,6 +56,7 @@ class KeyboardView(context: Context) : View(context) {
 
     private var layoutMode = LayoutMode.PINYIN_26
     private var chineseMode = true
+    private var shuangpinScheme = ShuangpinSchemes.FULL
     private var shiftOn = false
     private var capsLock = false
     private var enterLabel = "换行"
@@ -137,9 +138,15 @@ class KeyboardView(context: Context) : View(context) {
     private val bottomPadding = dp(10f)
     private val sidePadding = dp(5f)
 
-    fun updateState(chinese: Boolean, enterText: String, forceMode: LayoutMode? = null) {
+    fun updateState(
+        chinese: Boolean,
+        enterText: String,
+        forceMode: LayoutMode? = null,
+        shuangpinScheme: Int = this.shuangpinScheme
+    ) {
         val modeChanged = (chinese != chineseMode)
         chineseMode = chinese
+        this.shuangpinScheme = shuangpinScheme
         if (modeChanged || (forceMode == LayoutMode.PINYIN_26 && !chineseMode && !capsLock)) {
             // 切换到英文（或新打开英文输入框）默认首字母大写（Q W E R T Y），与中文小写拼音键盘形成一眼区分
             shiftOn = !chineseMode
@@ -174,7 +181,10 @@ class KeyboardView(context: Context) : View(context) {
                 }
 
                 val row1 = "qwertyuiop".map { ch(it) }
-                val row2 = "asdfghjkl".map { ch(it) }
+                val usesSemicolon = chineseMode &&
+                    (shuangpinScheme == ShuangpinSchemes.MICROSOFT || shuangpinScheme == ShuangpinSchemes.SOGOU)
+                val row2 = "asdfghjkl".map { ch(it) } +
+                    if (usesSemicolon) listOf(KeyDef(";", KeyAction.CHAR, ';')) else emptyList()
                 val row3Left = if (chineseMode) {
                     KeyDef("分词 '", KeyAction.APOSTROPHE, '\'', weight = 1.45f, isFunctional = true)
                 } else {
@@ -191,7 +201,11 @@ class KeyboardView(context: Context) : View(context) {
 
                 val commaChar = ','
                 val dotChar = '.'
-                val spaceLabel = if (chineseMode) "中 · 拼音" else "English"
+                val spaceLabel = if (chineseMode) {
+                    "中 · ${ShuangpinSchemes.shortName(shuangpinScheme)}"
+                } else {
+                    "English"
+                }
                 val left123Label = if (chineseMode) "符/123" else "123"
                 val row4 = listOf(
                     KeyDef(left123Label, KeyAction.LAYOUT_123, weight = 1.35f, isFunctional = true),
@@ -272,8 +286,8 @@ class KeyboardView(context: Context) : View(context) {
         rows.forEachIndexed { rowIdx, row ->
             val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
             val totalGap = keyGapX * (row.size - 1)
-            // 第二行 9 键在 26 键模式下左右各缩进半个键宽，贴合手机标准布局
-            val indent = if (layoutMode == LayoutMode.PINYIN_26 && rowIdx == 1) {
+            // 第二行 9 键在 26 键模式下左右各缩进半个键宽，贴合手机标准布局；微软/搜狗含分号为 10 键时不缩进
+            val indent = if (layoutMode == LayoutMode.PINYIN_26 && rowIdx == 1 && row.size == 9) {
                 (usableW - keyGapX * 9) / 20f
             } else {
                 0f
@@ -331,8 +345,27 @@ class KeyboardView(context: Context) : View(context) {
                 else -> sp(20f)
             }
             val fm = paint.fontMetrics
-            val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(box.def.label, box.rect.centerX(), cy, paint)
+            val hint = if (layoutMode == LayoutMode.PINYIN_26 &&
+                chineseMode &&
+                shuangpinScheme != ShuangpinSchemes.FULL &&
+                box.def.action == KeyAction.CHAR &&
+                (box.def.code in 'a'..'z' || box.def.code == ';')
+            ) {
+                shuangpinKeyHint(shuangpinScheme, box.def.code)
+            } else {
+                null
+            }
+            if (hint != null) {
+                val mainY = box.rect.top + box.rect.height() * 0.42f - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(box.def.label, box.rect.centerX(), mainY, paint)
+                subTextPaint.textSize = sp(8.5f)
+                val hFm = subTextPaint.fontMetrics
+                val hintY = box.rect.top + box.rect.height() * 0.78f - (hFm.ascent + hFm.descent) / 2f
+                canvas.drawText(hint, box.rect.centerX(), hintY, subTextPaint)
+            } else {
+                val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(box.def.label, box.rect.centerX(), cy, paint)
+            }
         }
 
         // 绘制字母按键放大浮泡预览
@@ -465,6 +498,39 @@ class KeyboardView(context: Context) : View(context) {
                     invalidate()
                 }
             }
+        }
+    }
+
+    private fun shuangpinKeyHint(scheme: Int, key: Char): String? {
+        return when (scheme) {
+            ShuangpinSchemes.XIAOHE -> when (key) {
+                'q' -> "iu"; 'w' -> "ei"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "un"
+                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "ie"
+                's' -> "ong"; 'd' -> "ai"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
+                'j' -> "an"; 'k' -> "ing"; 'l' -> "ang"
+                'z' -> "ou"; 'x' -> "ia/ua"; 'c' -> "ao"; 'v' -> "zh/ui"; 'b' -> "in"
+                'n' -> "iao"; 'm' -> "ian"
+                else -> null
+            }
+            ShuangpinSchemes.ZIRANMA -> when (key) {
+                'q' -> "iu"; 'w' -> "ia/ua"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "ing"
+                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "un"
+                's' -> "ong"; 'd' -> "ang"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
+                'j' -> "an"; 'k' -> "ao"; 'l' -> "ai"
+                'z' -> "ei"; 'x' -> "ie"; 'c' -> "iao"; 'v' -> "zh/ui"; 'b' -> "ou"
+                'n' -> "in"; 'm' -> "ian"
+                else -> null
+            }
+            ShuangpinSchemes.MICROSOFT, ShuangpinSchemes.SOGOU -> when (key) {
+                'q' -> "iu"; 'w' -> "ia/ua"; 'r' -> "uan"; 't' -> "ue"; 'y' -> "uai"
+                'u' -> "sh"; 'i' -> "ch"; 'o' -> "uo"; 'p' -> "un"
+                's' -> "ong"; 'd' -> "ang"; 'f' -> "en"; 'g' -> "eng"; 'h' -> "ang"
+                'j' -> "an"; 'k' -> "ao"; 'l' -> "ai"; ';' -> "ing"
+                'z' -> "ei"; 'x' -> "ie"; 'c' -> "iao"; 'v' -> "zh/ui"; 'b' -> "ou"
+                'n' -> "in"; 'm' -> "ian"
+                else -> null
+            }
+            else -> null
         }
     }
 

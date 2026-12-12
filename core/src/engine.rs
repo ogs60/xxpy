@@ -7,8 +7,9 @@ use std::time::SystemTime;
 
 use crate::dict::{AssocEntry, DictEntry, Dictionary};
 use crate::pinyin::{
-    build_dag_with_boundaries, canonicalize_syllable, fuzzy_syllable_variants, matching_syllables,
-    syllable_initial_char, FuzzyConfig, SegmentKind, SyllableEdge,
+    build_dag_with_boundaries, build_shuangpin_dag_with_boundaries, canonicalize_syllable,
+    fuzzy_syllable_variants, matching_syllables, syllable_initial_char, FuzzyConfig, SegmentKind,
+    ShuangpinScheme, SyllableEdge,
 };
 
 /// 输入按键事件（跨平台统一抽象）
@@ -84,6 +85,8 @@ pub struct EngineConfig {
     /// 最大连续联想次数（达到上限后停止继续出联想词）
     pub max_associations: usize,
     pub fuzzy: FuzzyConfig,
+    /// 双拼方案（Full 为全拼，或 Xiaohe / Ziranma / Microsoft / Sogou）
+    pub shuangpin: ShuangpinScheme,
 }
 
 impl Default for EngineConfig {
@@ -93,6 +96,7 @@ impl Default for EngineConfig {
             max_candidates: 120,
             max_associations: 5,
             fuzzy: FuzzyConfig::default(),
+            shuangpin: ShuangpinScheme::Full,
         }
     }
 }
@@ -236,6 +240,18 @@ impl PinyinEngine {
         if !self.raw_input.is_empty() {
             self.recompute();
         }
+    }
+
+    /// 切换全拼/双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）
+    pub fn set_shuangpin_scheme(&mut self, scheme: ShuangpinScheme) {
+        self.config.shuangpin = scheme;
+        if !self.raw_input.is_empty() {
+            self.recompute();
+        }
+    }
+
+    pub fn shuangpin_scheme(&self) -> ShuangpinScheme {
+        self.config.shuangpin
     }
 
     /// 按当前页内索引（0-based）直接选词（支持任意页大小，不受数字键 1..9 限制）
@@ -510,6 +526,20 @@ impl PinyinEngine {
             return self.build_state(None, true);
         }
 
+        // 微软/搜狗双拼下 ';' 代表韵母 ing（仅在拼音缓冲非空且非特殊模式时参与双拼）
+        if ch == ';'
+            && self.config.shuangpin.uses_semicolon()
+            && !self.raw_input.is_empty()
+            && !self.is_v_special_mode()
+            && !self.is_url_or_email_mode()
+        {
+            if self.raw_input.len() < 64 {
+                self.raw_input.push(';');
+                self.recompute();
+            }
+            return self.build_state(None, true);
+        }
+
         // 手动音节分隔符（'）
         if ch == '\'' && !self.raw_input.is_empty() {
             if !self.raw_input.ends_with('\'') {
@@ -572,12 +602,15 @@ impl PinyinEngine {
     }
 
     fn is_v_symbol_menu(&self) -> bool {
-        self.locked_segments.is_empty()
+        self.config.shuangpin == ShuangpinScheme::Full
+            && self.locked_segments.is_empty()
             && V_MENU_CATEGORIES.iter().any(|c| c.key == self.raw_input)
     }
 
     fn is_v_expr_mode(&self) -> bool {
-        self.locked_segments.is_empty() && is_v_expr_input(&self.raw_input)
+        self.config.shuangpin == ShuangpinScheme::Full
+            && self.locked_segments.is_empty()
+            && is_v_expr_input(&self.raw_input)
     }
 
     fn is_v_special_mode(&self) -> bool {
@@ -643,7 +676,9 @@ impl PinyinEngine {
     }
 
     fn is_v_root_menu(&self) -> bool {
-        self.locked_segments.is_empty() && self.raw_input == "v"
+        self.config.shuangpin == ShuangpinScheme::Full
+            && self.locked_segments.is_empty()
+            && self.raw_input == "v"
     }
 
     fn commit_page_index(&mut self, page_idx: usize) -> Option<String> {
@@ -813,14 +848,16 @@ impl PinyinEngine {
             if is_url_or_email_input(raw) {
                 return compose_url_or_email(raw);
             }
-            if let Some(v_menu) = compose_v_mode(raw) {
-                return v_menu;
-            }
-            if is_v_expr_input(raw) {
-                return compose_v_expr(raw);
+            if self.config.shuangpin == ShuangpinScheme::Full {
+                if let Some(v_menu) = compose_v_mode(raw) {
+                    return v_menu;
+                }
+                if is_v_expr_input(raw) {
+                    return compose_v_expr(raw);
+                }
             }
         }
-        if letters.starts_with('u') {
+        if self.config.shuangpin == ShuangpinScheme::Full && letters.starts_with('u') {
             return self.compose_u_mode(raw, &letters, &forced_boundaries);
         }
 
@@ -1088,7 +1125,11 @@ impl PinyinEngine {
     fn solve_letters(&self, chunk: &str, forced_boundaries: &[bool]) -> ChunkSolution {
         const BEAM_WIDTH: usize = 4;
         let n = chunk.len();
-        let dag = build_dag_with_boundaries(chunk, forced_boundaries, true);
+        let dag = if self.config.shuangpin == ShuangpinScheme::Full {
+            build_dag_with_boundaries(chunk, forced_boundaries, true)
+        } else {
+            build_shuangpin_dag_with_boundaries(chunk, forced_boundaries, self.config.shuangpin, true)
+        };
 
         #[derive(Clone)]
         struct DpNode {
@@ -1142,7 +1183,11 @@ impl PinyinEngine {
 
             for path in paths {
                 let end = path.end;
-                let syl_strs: Vec<String> = path.edges.iter().map(|e| e.text.to_string()).collect();
+                let syl_strs: Vec<String> = if self.config.shuangpin == ShuangpinScheme::Full {
+                    path.edges.iter().map(|e| e.text.to_string()).collect()
+                } else {
+                    path.edges.iter().map(|e| e.resolved.to_string()).collect()
+                };
 
                 let entries = self.lookup_path_entries(&path.edges);
                 if entries.is_empty() {
@@ -1447,10 +1492,11 @@ impl PinyinEngine {
             return out;
         }
 
-        // 情况 B：前面全是完整音节，最后一条是 Prefix（输入过程中未打完的尾音节）
+        // 情况 B：前面全是完整音节，最后一条是 Prefix（或双拼单键 Initial 预览）
         let last_idx = edges.len() - 1;
         if edges[..last_idx].iter().all(|e| e.kind == SegmentKind::Exact)
-            && edges[last_idx].kind == SegmentKind::Prefix
+            && (edges[last_idx].kind == SegmentKind::Prefix
+                || (edges.len() == 1 && edges[last_idx].kind == SegmentKind::Initial))
         {
             let prefix = edges[last_idx].resolved;
             let prefix_head: String = edges[..last_idx]
@@ -3318,5 +3364,54 @@ mod tests {
         assert_eq!(email_st.candidates[0].text, "carl@Example.com");
         let email_commit = engine.process_key(KeyEvent::Space);
         assert_eq!(email_commit.committed_text.as_deref(), Some("carl@Example.com"));
+    }
+
+    #[test]
+    fn supports_shuangpin_modes_without_u_or_v_conflicts() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str(
+            "小熊\txiao xiong\t200000\n\
+             中国\tzhong guo\t250000\n\
+             双拼\tshuang pin\t180000\n\
+             什么\tshen me\t220000\n\
+             冰\tbing\t100000\n\
+             爱\tai\t200000\n",
+        );
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        // 1. 小鹤双拼：xnxs -> 小熊, vsgo -> 中国, ulpb -> 双拼, ufme -> 什么
+        engine.set_shuangpin_scheme(ShuangpinScheme::Xiaohe);
+        let st_xx = type_str(&mut engine, "xnxs");
+        assert_eq!(st_xx.preedit, "xiao'xiong");
+        assert_eq!(st_xx.candidates[0].text, "小熊");
+        engine.clear_context();
+
+        // v 在双拼下作 zh 声母，不能误入 V 菜单
+        let st_v = engine.process_key(KeyEvent::Char('v'));
+        assert_ne!(st_v.candidates[0].annotation, "v1");
+        let st_vsgo = type_str(&mut engine, "sgo");
+        assert_eq!(st_vsgo.candidates[0].text, "中国");
+        engine.clear_context();
+
+        // u 在双拼下作 sh 声母，不能误入 u 拆字模式
+        let st_ulpb = type_str(&mut engine, "ulpb");
+        assert_eq!(st_ulpb.candidates[0].text, "双拼");
+        engine.clear_context();
+
+        let st_ufme = type_str(&mut engine, "ufme");
+        assert_eq!(st_ufme.candidates[0].text, "什么");
+        engine.clear_context();
+
+        // 2. 微软双拼：b; -> 冰, ol -> 爱, 且空缓冲下 ';' 仍输出中文 '；'
+        engine.set_shuangpin_scheme(ShuangpinScheme::Microsoft);
+        let semi_empty = engine.process_key(KeyEvent::Char(';'));
+        assert_eq!(semi_empty.committed_text.as_deref(), Some("；"));
+
+        let st_bing = type_str(&mut engine, "b;");
+        assert_eq!(st_bing.candidates[0].text, "冰");
+        engine.clear_context();
+
+        let st_ai = type_str(&mut engine, "ol");
+        assert_eq!(st_ai.candidates[0].text, "爱");
     }
 }

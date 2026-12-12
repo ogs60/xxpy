@@ -103,8 +103,11 @@ final class CandidatePanel: NSPanel {
 
     /// 切换中英文时短暂提示当前模式
     func showModeToast(chineseMode: Bool, cursorRect: NSRect) {
+        showToast(chineseMode ? "小熊拼音 · 中" : "小熊拼音 · 英", cursorRect: cursorRect)
+    }
+
+    func showToast(_ label: String, cursorRect: NSRect) {
         hideToastWorkItem?.cancel()
-        let label = chineseMode ? "小熊拼音 · 中" : "小熊拼音 · 英"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.labelColor,
@@ -115,7 +118,7 @@ final class CandidatePanel: NSPanel {
             self?.orderOut(nil)
         }
         hideToastWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
     }
 
     func hide() {

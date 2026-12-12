@@ -18,6 +18,13 @@ pub const XX_KEY_SELECT_NEXT: u32 = 9;
 pub const XX_KEY_TOGGLE_ENGLISH: u32 = 10;
 pub const XX_KEY_SELECT_ASSOC: u32 = 11;
 
+/// 与 `core/include/xiaoxiong.h` 对齐的双拼方案常量
+pub const XX_SHUANGPIN_FULL: u32 = 0;
+pub const XX_SHUANGPIN_XIAOHE: u32 = 1;
+pub const XX_SHUANGPIN_ZIRANMA: u32 = 2;
+pub const XX_SHUANGPIN_MICROSOFT: u32 = 3;
+pub const XX_SHUANGPIN_SOGOU: u32 = 4;
+
 /// 创建输入法引擎实例，调用方需使用 `xx_engine_free` 释放
 #[no_mangle]
 pub extern "C" fn xx_engine_new() -> *mut PinyinEngine {
@@ -175,6 +182,29 @@ pub unsafe extern "C" fn xx_engine_set_fuzzy_flags(engine: *mut PinyinEngine, fl
     }
 }
 
+/// 设置全拼/双拼方案（0=全拼, 1=小鹤, 2=自然码, 3=微软, 4=搜狗）
+///
+/// # Safety
+/// `engine` 必须有效。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_set_shuangpin(engine: *mut PinyinEngine, scheme: u32) {
+    if !engine.is_null() {
+        (*engine).set_shuangpin_scheme(crate::pinyin::ShuangpinScheme::from_u32(scheme));
+    }
+}
+
+/// 获取当前全拼/双拼方案编号
+///
+/// # Safety
+/// `engine` 必须有效或 null。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_get_shuangpin(engine: *const PinyinEngine) -> u32 {
+    if engine.is_null() {
+        return XX_SHUANGPIN_FULL;
+    }
+    (*engine).shuangpin_scheme().to_u32()
+}
+
 /// 释放由本库返回的 C 字符串
 ///
 /// # Safety
@@ -294,8 +324,12 @@ mod tests {
                 );
             }
 
-            // 验证模糊音位掩码设置可安全调用
+            // 验证模糊音与双拼方案切换接口可安全调用
             xx_engine_set_fuzzy_flags(engine, 0);
+            xx_engine_set_shuangpin(engine, XX_SHUANGPIN_XIAOHE);
+            assert_eq!(xx_engine_get_shuangpin(engine), XX_SHUANGPIN_XIAOHE);
+            xx_engine_set_shuangpin(engine, XX_SHUANGPIN_FULL);
+            assert_eq!(xx_engine_get_shuangpin(engine), XX_SHUANGPIN_FULL);
             xx_engine_reset(engine);
 
             xx_engine_free(engine);

@@ -10,9 +10,11 @@ public:
     bool Create(HINSTANCE hInst);
     void Destroy();
     void SetClickHandler(std::function<void(int)> handler);
+    void SetRightClickHandler(std::function<void()> handler);
     void Show(const std::wstring& header,
               const std::vector<CandidateItem>& items,
               int highlightedIndex, int page, int totalPages, POINT anchor);
+    void ShowToast(const std::wstring& title, const std::wstring& message, POINT anchor);
     void Hide();
 
 private:
@@ -26,6 +28,7 @@ private:
     std::vector<CandidateItem> items_;
     std::vector<RECT> itemRects_;
     std::function<void(int)> onClick_;
+    std::function<void()> onRightClick_;
     int highlighted_ = 0;
     int page_ = 0;
     int totalPages_ = 0;

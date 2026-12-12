@@ -57,6 +57,10 @@ class XiaoXiongIMEService : InputMethodService() {
                 voiceController.dismiss()
                 applyEngineState(EngineBridge.processKey(EngineKeys.TOGGLE_ENGLISH))
             }
+            onCycleScheme = {
+                EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
+                refreshUi(EngineBridge.currentState())
+            }
             onClearInput = {
                 expanded = false
                 voiceController.dismiss()
@@ -177,8 +181,9 @@ class XiaoXiongIMEService : InputMethodService() {
         }
 
         val st = EngineBridge.currentState()
-        keyboardView.updateState(st.chineseMode, resolveEnterLabel(), forcedLayout)
-        candidateBar.render(st, expanded = false)
+        val scheme = EngineBridge.getShuangpinScheme(this)
+        keyboardView.updateState(st.chineseMode, resolveEnterLabel(), forcedLayout, scheme)
+        candidateBar.render(st, expanded = false, shuangpinScheme = scheme)
         expandOverlay.visibility = View.GONE
         if (::voiceController.isInitialized) {
             voiceController.dismiss()
@@ -295,8 +300,9 @@ class XiaoXiongIMEService : InputMethodService() {
 
     private fun refreshUi(state: EngineState) {
         if (!::candidateBar.isInitialized || !::keyboardView.isInitialized) return
-        candidateBar.render(state, expanded)
-        keyboardView.updateState(state.chineseMode, resolveEnterLabel())
+        val scheme = EngineBridge.getShuangpinScheme(this)
+        candidateBar.render(state, expanded, scheme)
+        keyboardView.updateState(state.chineseMode, resolveEnterLabel(), shuangpinScheme = scheme)
         renderExpandOverlay(state)
     }
 

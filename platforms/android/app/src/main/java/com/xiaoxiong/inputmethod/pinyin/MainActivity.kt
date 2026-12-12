@@ -28,6 +28,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var statusView: TextView
+    private val schemeButtons = mutableMapOf<Int, Button>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +88,43 @@ class MainActivity : Activity() {
         }
         val micPermBtn = makeActionButton("3. 开启麦克风权限（用于语音输入）", "#4F46E5") {
             requestVoicePermission()
+        }
+
+        val schemeLabel = TextView(this).apply {
+            text = "拼音输入方案（全拼 / 双拼，也可在键盘顶栏一键切换）："
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#374151"))
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val schemeCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#D1D5DB"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        for (scheme in ShuangpinSchemes.ALL) {
+            val btn = makeInlineButton(ShuangpinSchemes.shortName(scheme), "#E5E7EB", "#374151") {
+                EngineBridge.setShuangpinScheme(this, scheme)
+                refreshStatus()
+                Toast.makeText(this, "已切换：${ShuangpinSchemes.fullName(scheme)}", Toast.LENGTH_SHORT).show()
+            }
+            schemeButtons[scheme] = btn
+            schemeCard.addView(
+                btn,
+                LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    marginStart = dp(3)
+                    marginEnd = dp(3)
+                }
+            )
         }
 
         val voiceConfig = VoiceConfig.load(this)
@@ -195,6 +233,8 @@ class MainActivity : Activity() {
         root.addView(enableBtn)
         root.addView(switchBtn)
         root.addView(micPermBtn)
+        root.addView(schemeLabel)
+        root.addView(schemeCard)
         root.addView(voiceCardLabel)
         root.addView(voiceCard)
         root.addView(testLabel)
@@ -266,7 +306,17 @@ class MainActivity : Activity() {
             "云端语音：未填写 API Key（请在下方填入后保存）"
         }
 
-        statusView.text = "$imeLine\n$micLine\n$cloudLine"
+        val currentScheme = EngineBridge.getShuangpinScheme(this)
+        for ((scheme, btn) in schemeButtons) {
+            val selected = (scheme == currentScheme)
+            btn.setTextColor(Color.parseColor(if (selected) "#FFFFFF" else "#374151"))
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(if (selected) "#2563EB" else "#F3F4F6"))
+            }
+        }
+
+        statusView.text = "$imeLine\n当前方案：${ShuangpinSchemes.fullName(currentScheme)}\n$micLine\n$cloudLine"
         statusView.setTextColor(
             Color.parseColor(if (isCurrent) "#047857" else "#1F2937")
         )

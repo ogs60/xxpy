@@ -25,6 +25,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     var onAssociationClick: ((Int) -> Unit)? = null
     var onToggleExpand: (() -> Unit)? = null
     var onToggleMode: (() -> Unit)? = null
+    var onCycleScheme: (() -> Unit)? = null
     var onClearInput: (() -> Unit)? = null
     var onHideKeyboard: (() -> Unit)? = null
     var onVoiceClick: (() -> Unit)? = null
@@ -97,7 +98,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, 1))
     }
 
-    fun render(state: EngineState, expanded: Boolean) {
+    fun render(state: EngineState, expanded: Boolean, shuangpinScheme: Int = ShuangpinSchemes.FULL) {
         stripLayout.removeAllViews()
         scrollView.scrollTo(0, 0)
 
@@ -149,15 +150,23 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             return
         }
 
-        // 空闲态工具栏：品牌名 + 双色中英切换徽章 + 语音 + 收起键盘
+        // 空闲态工具栏：品牌名 + 双色中英切换徽章 + 全拼/双拼快捷切换 + 语音 + 收起键盘
         val brand = TextView(context).apply {
-            text = "🐻 小熊拼音"
-            setTextColor(Color.parseColor("#4B5563"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(4), dp(4), dp(8), dp(4))
+            text = "🐻"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setPadding(dp(4), dp(4), dp(6), dp(4))
         }
         val modeBtn = makeModeChip(state.chineseMode) {
             onToggleMode?.invoke()
+        }
+        val schemeBtn = makeChip(
+            text = ShuangpinSchemes.shortName(shuangpinScheme),
+            highlighted = shuangpinScheme != ShuangpinSchemes.FULL,
+            subtle = shuangpinScheme == ShuangpinSchemes.FULL
+        ) {
+            onCycleScheme?.invoke()
+        }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         val voiceBtn = makeIconChip(
             iconRes = R.drawable.ic_mic,
@@ -171,9 +180,12 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             subtle = true
         ) {
             onHideKeyboard?.invoke()
+        }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         stripLayout.addView(brand)
         stripLayout.addView(modeBtn)
+        stripLayout.addView(schemeBtn)
         stripLayout.addView(voiceBtn)
         stripLayout.addView(hideBtn)
     }

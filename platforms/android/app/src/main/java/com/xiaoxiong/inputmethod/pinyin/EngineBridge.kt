@@ -42,6 +42,32 @@ object EngineKeys {
     const val SELECT_ASSOC = 11
 }
 
+object ShuangpinSchemes {
+    const val FULL = 0
+    const val XIAOHE = 1
+    const val ZIRANMA = 2
+    const val MICROSOFT = 3
+    const val SOGOU = 4
+
+    val ALL = listOf(FULL, XIAOHE, ZIRANMA, MICROSOFT, SOGOU)
+
+    fun shortName(scheme: Int): String = when (scheme) {
+        XIAOHE -> "小鹤"
+        ZIRANMA -> "自然码"
+        MICROSOFT -> "微软"
+        SOGOU -> "搜狗"
+        else -> "全拼"
+    }
+
+    fun fullName(scheme: Int): String = when (scheme) {
+        XIAOHE -> "小鹤双拼"
+        ZIRANMA -> "自然码双拼"
+        MICROSOFT -> "微软双拼"
+        SOGOU -> "搜狗双拼"
+        else -> "全拼"
+    }
+}
+
 /**
  * Rust 核心引擎 JNI 包装层（进程内共享单例，异步加载 55 万词库不阻塞键盘弹出）。
  */
@@ -58,15 +84,21 @@ object EngineBridge {
     private external fun nativeLoadDict(ptr: Long, path: String): Int
     private external fun nativeSetUserDict(ptr: Long, path: String): Int
     private external fun nativeSetPageSize(ptr: Long, pageSize: Int)
+    private external fun nativeSetShuangpin(ptr: Long, scheme: Int)
     private external fun nativeProcessKey(ptr: Long, keyKind: Int, codepoint: Int): String
     private external fun nativeSelectCandidate(ptr: Long, index: Int): String
     private external fun nativeStateJson(ptr: Long): String
+
+    private const val PREF_NAME = "xiaoxiong_engine_prefs"
+    private const val PREF_SHUANGPIN = "shuangpin_scheme"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var shuangpinScheme: Int = ShuangpinSchemes.FULL
     private var enginePtr: Long = 0L
 
     fun ensureInitialized(context: Context) {
@@ -74,9 +106,15 @@ object EngineBridge {
         synchronized(this) {
             if (initialized) return
             val appCtx = context.applicationContext
+            val saved = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getInt(PREF_SHUANGPIN, ShuangpinSchemes.FULL)
+                .coerceIn(ShuangpinSchemes.FULL, ShuangpinSchemes.SOGOU)
+            shuangpinScheme = saved
+
             val starter = nativeNew()
             if (starter != 0L) {
                 nativeSetPageSize(starter, PAGE_SIZE)
+                nativeSetShuangpin(starter, saved)
                 val userFile = File(appCtx.filesDir, "user_dict.tsv")
                 nativeSetUserDict(starter, userFile.absolutePath)
             }
@@ -89,6 +127,7 @@ object EngineBridge {
                 val fullEngine = nativeNew()
                 if (fullEngine == 0L) return@execute
                 nativeSetPageSize(fullEngine, PAGE_SIZE)
+                nativeSetShuangpin(fullEngine, shuangpinScheme)
                 nativeLoadDict(fullEngine, dictFile.absolutePath)
                 val userFile = File(appCtx.filesDir, "user_dict.tsv")
                 nativeSetUserDict(fullEngine, userFile.absolutePath)
@@ -100,6 +139,33 @@ object EngineBridge {
         }
     }
 
+    fun getShuangpinScheme(context: Context? = null): Int {
+        if (!initialized && context != null) {
+            ensureInitialized(context)
+        }
+        return shuangpinScheme
+    }
+
+    fun setShuangpinScheme(context: Context, scheme: Int) {
+        val valid = scheme.coerceIn(ShuangpinSchemes.FULL, ShuangpinSchemes.SOGOU)
+        shuangpinScheme = valid
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(PREF_SHUANGPIN, valid)
+            .apply()
+        val ptr = enginePtr
+        if (ptr != 0L) {
+            nativeSetShuangpin(ptr, valid)
+        }
+    }
+
+    fun cycleShuangpinScheme(context: Context): Int {
+        val next = (shuangpinScheme + 1) % ShuangpinSchemes.ALL.size
+        setShuangpinScheme(context, next)
+        return next
+    }
+
     private fun installFullEngineWhenIdle(fullEngine: Long) {
         val current = enginePtr
         if (current != 0L) {
@@ -109,6 +175,7 @@ object EngineBridge {
                 return
             }
         }
+        nativeSetShuangpin(fullEngine, shuangpinScheme)
         enginePtr = fullEngine
         if (current != 0L) {
             nativeFree(current)
