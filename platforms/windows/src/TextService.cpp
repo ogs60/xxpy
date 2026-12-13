@@ -1185,9 +1185,7 @@ STDMETHODIMP CTextService::EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo*
     return *ppEnum ? S_OK : E_OUTOFMEMORY;
 }
 
-STDMETHODIMP CTextService::GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo,
-                                                   CLSID* pclsid) {
-    if (pclsid) *pclsid = CLSID_XiaoXiongIME;
+STDMETHODIMP CTextService::GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo) {
     if (!ppInfo) return E_INVALIDARG;
     *ppInfo = nullptr;
     if (!IsEqualGUID(guid, GUID_XiaoXiongInputAttribute)) return E_INVALIDARG;

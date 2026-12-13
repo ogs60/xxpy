@@ -48,8 +48,7 @@ public:
 
     // ITfDisplayAttributeProvider
     STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo** ppEnum) override;
-    STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo,
-                                         CLSID* pclsid) override;
+    STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo) override;
 
     // ITfTextLayoutSink
     STDMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lcode,
