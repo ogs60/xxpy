@@ -3,13 +3,24 @@
 #include "JsonState.h"
 #include "CandidateWindow.h"
 #include <functional>
+#include <memory>
+#include <mutex>
 
 typedef struct PinyinEngine XxEngine; // 与 core/include/xiaoxiong.h 一致
+
+struct AsyncEngineLoad {
+    std::mutex mu;
+    XxEngine* fullEngine = nullptr;
+    bool ready = false;
+    bool cancelled = false;
+};
 
 class CTextService : public ITfTextInputProcessor,
                      public ITfKeyEventSink,
                      public ITfCompositionSink,
-                     public ITfThreadMgrEventSink {
+                     public ITfThreadMgrEventSink,
+                     public ITfDisplayAttributeProvider,
+                     public ITfTextLayoutSink {
 public:
     CTextService();
     ~CTextService();
@@ -41,6 +52,15 @@ public:
     STDMETHODIMP OnPushContext(ITfContext* pic) override;
     STDMETHODIMP OnPopContext(ITfContext* pic) override;
 
+    // ITfDisplayAttributeProvider
+    STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo** ppEnum) override;
+    STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo,
+                                         CLSID* pclsid) override;
+
+    // ITfTextLayoutSink
+    STDMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lcode,
+                                ITfContextView* pView) override;
+
 private:
     bool Composing() const { return !state_.preedit.empty(); }
     bool AssocShowing() const {
@@ -59,6 +79,10 @@ private:
     void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
     void InitEngine();
+    void MaybeSwapFullEngine();
+    void SetActiveContext(ITfContext* pic);
+    void UnadviseTextLayoutSink();
+    void CleanupStaleComposition();
 
     HRESULT RequestEdit(ITfContext* pic, bool write,
                         std::function<HRESULT(TfEditCookie)> fn);
@@ -66,16 +90,21 @@ private:
     HRESULT SetCompositionText(ITfContext* pic, TfEditCookie ec, const std::wstring& text);
     HRESULT EndComposition(ITfContext* pic, TfEditCookie ec, const std::wstring& finalText);
     HRESULT InsertText(ITfContext* pic, TfEditCookie ec, const std::wstring& text);
+    bool TryGetTextAnchor(ITfContext* pic, TfEditCookie ec, POINT& pt) const;
     POINT AnchorPoint(ITfContext* pic, TfEditCookie ec);
 
     LONG refCount_ = 1;
     ITfThreadMgr* threadMgr_ = nullptr;
     TfClientId clientId_ = 0; // TF_CLIENTID_NULL
     DWORD threadMgrSinkCookie_ = TF_INVALID_COOKIE;
+    ITfContext* textLayoutSinkContext_ = nullptr;
+    DWORD textLayoutSinkCookie_ = TF_INVALID_COOKIE;
+    TfGuidAtom displayAttrAtom_ = TF_INVALID_GUIDATOM;
 
     ITfComposition* composition_ = nullptr;
-    ITfContext* activeContext_ = nullptr; // 供候选窗鼠标点击时获取当前编辑上下文
+    ITfContext* activeContext_ = nullptr; // 供候选窗鼠标点击与布局监听获取当前编辑上下文
     XxEngine* engine_ = nullptr;
+    std::shared_ptr<AsyncEngineLoad> asyncLoad_;
     EngineState state_;
     CandidateWindow candWnd_;
 
@@ -84,6 +113,9 @@ private:
     bool shiftTapClean_ = false;
     // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
     bool afterDigit_ = false;
+    WPARAM lastTestVk_ = 0;
+    LONG lastTestMsgTime_ = 0;
+    bool hasLastTestKey_ = false;
     // 当前输入方案（0=全拼, 1=小熊双拼）。
     uint32_t shuangpinScheme_ = 0;
 };

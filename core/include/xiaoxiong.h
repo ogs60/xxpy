@@ -28,6 +28,7 @@ typedef struct PinyinEngine XxEngine;
 
 /* 生命周期管理 */
 XxEngine* xx_engine_new(void);
+XxEngine* xx_engine_new_empty(void);
 void xx_engine_free(XxEngine* engine);
 
 /* 从外部 TSV 文件追加词库，成功返回加载条数，失败返回 -1 */
@@ -38,6 +39,9 @@ int32_t xx_engine_set_user_dict(XxEngine* engine, const char* path);
 
 /* 重置当前预编辑状态 */
 void xx_engine_reset(XxEngine* engine);
+
+/* 只读预判当前状态是否会消费该按键（1=消费，0=透传） */
+uint8_t xx_engine_will_consume_key(const XxEngine* engine, uint32_t key_kind, uint32_t codepoint);
 
 /* 处理按键事件并返回 UTF-8 JSON 字符串（需用 xx_string_free 释放） */
 char* xx_engine_process_key(XxEngine* engine, uint32_t key_kind, uint32_t codepoint);

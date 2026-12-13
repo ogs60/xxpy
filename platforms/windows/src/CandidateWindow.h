@@ -15,10 +15,16 @@ public:
               const std::vector<CandidateItem>& items,
               int highlightedIndex, int page, int totalPages, POINT anchor);
     void ShowToast(const std::wstring& title, const std::wstring& message, POINT anchor);
+    void UpdateAnchor(POINT anchor);
     void Hide();
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    void ShowInternal(const std::wstring& header,
+                      const std::vector<CandidateItem>& items,
+                      int highlightedIndex, int page, int totalPages,
+                      POINT anchor, bool isToast);
+    void ComputePosition(POINT anchor, int& outX, int& outY) const;
     void Paint(HDC hdc);
     std::wstring BuildLine() const;
 
@@ -32,6 +38,7 @@ private:
     int highlighted_ = 0;
     int page_ = 0;
     int totalPages_ = 0;
+    bool isToast_ = false;
     int width_ = 0;
     int height_ = 0;
     int lineH_ = 26;

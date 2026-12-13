@@ -28,6 +28,12 @@ pub extern "C" fn xx_engine_new() -> *mut PinyinEngine {
     Box::into_raw(Box::new(PinyinEngine::new()))
 }
 
+/// 创建仅含内置基础词库的干净引擎实例（不自动探测工作目录和环境变量），调用方需使用 `xx_engine_free` 释放
+#[no_mangle]
+pub extern "C" fn xx_engine_new_empty() -> *mut PinyinEngine {
+    Box::into_raw(Box::new(PinyinEngine::new_empty()))
+}
+
 /// 销毁输入法引擎实例
 ///
 /// # Safety
@@ -92,6 +98,42 @@ pub unsafe extern "C" fn xx_engine_reset(engine: *mut PinyinEngine) {
     }
 }
 
+fn decode_key_event(key_kind: u32, codepoint: u32) -> Option<KeyEvent> {
+    match key_kind {
+        XX_KEY_CHAR => char::from_u32(codepoint).map(KeyEvent::Char),
+        XX_KEY_BACKSPACE => Some(KeyEvent::Backspace),
+        XX_KEY_SPACE => Some(KeyEvent::Space),
+        XX_KEY_ENTER => Some(KeyEvent::Enter),
+        XX_KEY_ESCAPE => Some(KeyEvent::Escape),
+        XX_KEY_PAGE_UP => Some(KeyEvent::PageUp),
+        XX_KEY_PAGE_DOWN => Some(KeyEvent::PageDown),
+        XX_KEY_SELECT_PREV => Some(KeyEvent::SelectPrev),
+        XX_KEY_SELECT_NEXT => Some(KeyEvent::SelectNext),
+        XX_KEY_TOGGLE_ENGLISH => Some(KeyEvent::ToggleEnglish),
+        XX_KEY_SELECT_ASSOC => Some(KeyEvent::SelectAssociation(codepoint as usize)),
+        _ => None,
+    }
+}
+
+/// 只读预判当前状态是否会消费该按键（返回 1 表示消费，0 表示透传）
+///
+/// # Safety
+/// `engine` 必须是由 `xx_engine_new` / `xx_engine_new_empty` 返回的有效指针或 null。
+#[no_mangle]
+pub unsafe extern "C" fn xx_engine_will_consume_key(
+    engine: *const PinyinEngine,
+    key_kind: u32,
+    codepoint: u32,
+) -> u8 {
+    if engine.is_null() {
+        return 0;
+    }
+    match decode_key_event(key_kind, codepoint) {
+        Some(ref event) if (*engine).will_consume_key(event) => 1,
+        _ => 0,
+    }
+}
+
 /// 处理按键事件，返回 UTF-8 JSON 字符串（需调用 `xx_string_free` 释放）
 ///
 /// # Safety
@@ -106,22 +148,8 @@ pub unsafe extern "C" fn xx_engine_process_key(
         return std::ptr::null_mut();
     }
     let engine = &mut *engine;
-    let event = match key_kind {
-        XX_KEY_CHAR => match char::from_u32(codepoint) {
-            Some(ch) => KeyEvent::Char(ch),
-            None => return state_to_c_json(&engine.state()),
-        },
-        XX_KEY_BACKSPACE => KeyEvent::Backspace,
-        XX_KEY_SPACE => KeyEvent::Space,
-        XX_KEY_ENTER => KeyEvent::Enter,
-        XX_KEY_ESCAPE => KeyEvent::Escape,
-        XX_KEY_PAGE_UP => KeyEvent::PageUp,
-        XX_KEY_PAGE_DOWN => KeyEvent::PageDown,
-        XX_KEY_SELECT_PREV => KeyEvent::SelectPrev,
-        XX_KEY_SELECT_NEXT => KeyEvent::SelectNext,
-        XX_KEY_TOGGLE_ENGLISH => KeyEvent::ToggleEnglish,
-        XX_KEY_SELECT_ASSOC => KeyEvent::SelectAssociation(codepoint as usize),
-        _ => return state_to_c_json(&engine.state()),
+    let Some(event) = decode_key_event(key_kind, codepoint) else {
+        return state_to_c_json(&engine.state());
     };
 
     let state = engine.process_key(event);
@@ -330,6 +358,18 @@ mod tests {
             xx_engine_reset(engine);
 
             xx_engine_free(engine);
+
+            // 验证 xx_engine_new_empty 与 xx_engine_will_consume_key
+            let empty_engine = xx_engine_new_empty();
+            assert!(!empty_engine.is_null());
+            assert_eq!(xx_engine_will_consume_key(empty_engine, XX_KEY_SPACE, 0), 0);
+            assert_eq!(xx_engine_will_consume_key(empty_engine, XX_KEY_CHAR, 'a' as u32), 1);
+            assert_eq!(xx_engine_will_consume_key(empty_engine, XX_KEY_CHAR, '1' as u32), 0);
+            let p = xx_engine_process_key(empty_engine, XX_KEY_CHAR, 'a' as u32);
+            xx_string_free(p);
+            assert_eq!(xx_engine_will_consume_key(empty_engine, XX_KEY_SPACE, 0), 1);
+            assert_eq!(xx_engine_will_consume_key(empty_engine, XX_KEY_CHAR, '1' as u32), 1);
+            xx_engine_free(empty_engine);
         }
     }
 }

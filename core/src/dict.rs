@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use crate::pinyin::{canonicalize_syllable, syllable_initial_char};
 
@@ -268,54 +271,60 @@ impl Dictionary {
         bucket.sort_by(|a, b| b.freq.cmp(&a.freq).then_with(|| a.word.cmp(&b.word)));
     }
 
+    /// 解析用户历史词库 TSV 行（`词条\t拼音\t权重`）
+    fn parse_user_dict_line(raw_line: &str) -> Option<(String, String, usize, String, u32)> {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let mut parts = line.split('\t');
+        let word = parts.next().map(str::trim).filter(|s| !s.is_empty())?;
+        let pinyin_raw = parts.next().map(str::trim).filter(|s| !s.is_empty())?;
+        let key = normalize_pinyin_key(pinyin_raw);
+        if key.is_empty() {
+            return None;
+        }
+        let freq: u32 = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(100_000_001);
+        let mut syllable_count = 0usize;
+        let mut initials = String::new();
+        for syl in key.split(' ').filter(|s| !s.is_empty()) {
+            syllable_count += 1;
+            if let Some(ch) = syllable_initial_char(syl) {
+                initials.push(ch);
+            }
+        }
+        if syllable_count == 0 {
+            return None;
+        }
+        Some((word.to_string(), key, syllable_count, initials, freq))
+    }
+
     /// 加载持久化用户词库 TSV（`词条\t拼音\t权重`）
     pub fn load_user_dict_file<P: AsRef<Path>>(&mut self, path: P) -> std::io::Result<usize> {
         let content = fs::read_to_string(path)?;
         let mut count = 0;
         for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut parts = line.split('\t');
-            let Some(word) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some((word, key, syllable_count, initials, freq)) =
+                Self::parse_user_dict_line(raw_line)
+            else {
                 continue;
             };
-            let Some(pinyin_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let key = normalize_pinyin_key(pinyin_raw);
-            if key.is_empty() {
-                continue;
-            }
-            let freq: u32 = parts
-                .next()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(100_000_001);
             if freq > 100_000_000 {
                 self.user_seq = self.user_seq.max(freq - 100_000_000);
             }
-            let mut syllable_count = 0usize;
-            let mut initials = String::new();
-            for syl in key.split(' ').filter(|s| !s.is_empty()) {
-                syllable_count += 1;
-                if let Some(ch) = syllable_initial_char(syl) {
-                    initials.push(ch);
-                }
-            }
-            if syllable_count == 0 {
-                continue;
-            }
-            Self::upsert_user_bucket(&mut self.user_exact, key.clone(), word, &key, syllable_count, freq);
+            Self::upsert_user_bucket(&mut self.user_exact, key.clone(), &word, &key, syllable_count, freq);
             if syllable_count >= 2 && initials.len() == syllable_count {
-                Self::upsert_user_bucket(&mut self.user_initial, initials, word, &key, syllable_count, freq);
+                Self::upsert_user_bucket(&mut self.user_initial, initials, &word, &key, syllable_count, freq);
             }
             count += 1;
         }
         Ok(count)
     }
 
-    /// 将用户历史/自造词保存为 TSV 文件
+    /// 将用户历史/自造词与磁盘现有内容合并后原子写入 TSV 文件，防止多进程互相覆盖
     pub fn save_user_dict_file<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         let path_ref = path.as_ref();
         if let Some(parent) = path_ref.parent() {
@@ -323,13 +332,60 @@ impl Dictionary {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut all_entries: Vec<&DictEntry> = self.user_exact.values().flatten().collect();
-        all_entries.sort_by(|a, b| b.freq.cmp(&a.freq).then_with(|| a.word.cmp(&b.word)));
-        let mut buf = String::from("# XiaoXiong Pinyin user history dictionary\n");
-        for entry in all_entries {
-            buf.push_str(&format!("{}\t{}\t{}\n", entry.word, entry.pinyin, entry.freq));
+
+        // 先合并磁盘上可能由其他进程写入的新词条（同词条取更高权重）
+        let mut merged: HashMap<(String, String), u32> = HashMap::new();
+        if let Ok(existing) = fs::read_to_string(path_ref) {
+            for raw_line in existing.lines() {
+                if let Some((word, key, _, _, freq)) = Self::parse_user_dict_line(raw_line) {
+                    merged
+                        .entry((word, key))
+                        .and_modify(|f| *f = (*f).max(freq))
+                        .or_insert(freq);
+                }
+            }
         }
-        fs::write(path_ref, buf)
+        for entry in self.user_exact.values().flatten() {
+            merged
+                .entry((entry.word.clone(), entry.pinyin.clone()))
+                .and_modify(|f| *f = (*f).max(entry.freq))
+                .or_insert(entry.freq);
+        }
+
+        let mut all_entries: Vec<(String, String, u32)> = merged
+            .into_iter()
+            .map(|((word, pinyin), freq)| (word, pinyin, freq))
+            .collect();
+        all_entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
+
+        let mut buf = String::from("# XiaoXiong Pinyin user history dictionary\n");
+        for (word, pinyin, freq) in all_entries {
+            buf.push_str(&format!("{word}\t{pinyin}\t{freq}\n"));
+        }
+
+        let seq = TMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path_ref
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("user.tsv");
+        let tmp_name = format!("{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = path_ref.with_file_name(tmp_name);
+        fs::write(&tmp_path, buf)?;
+
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match fs::rename(&tmp_path, path_ref) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
     }
 
     /// 记录用户连续上屏的上下文二元联想（上屏 `prev_word` 后接着上屏 `next_word`）
@@ -881,5 +937,29 @@ mod tests {
         assert_eq!(dict.lookup_custom_phrases("dz")[0].position, 2);
         assert_eq!(dict.lookup_custom_phrases("hi")[0].text, "Hello, world");
         assert_eq!(dict.lookup_custom_phrases("tel")[0].position, 3);
+    }
+
+    #[test]
+    fn save_user_dict_merges_concurrent_instances() {
+        let dir = std::env::temp_dir().join(format!("xxpy-user-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user.tsv");
+
+        let mut d1 = Dictionary::default();
+        d1.boost_word("小熊", "xiao xiong", 1);
+        d1.save_user_dict_file(&path).unwrap();
+
+        let mut d2 = Dictionary::default();
+        d2.boost_word("拼音", "pin yin", 1);
+        d2.save_user_dict_file(&path).unwrap();
+
+        let mut d3 = Dictionary::default();
+        let loaded = d3.load_user_dict_file(&path).unwrap();
+        assert_eq!(loaded, 2);
+        assert!(d3.lookup_exact("xiao xiong").iter().any(|e| e.word == "小熊"));
+        assert!(d3.lookup_exact("pin yin").iter().any(|e| e.word == "拼音"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

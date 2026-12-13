@@ -15,6 +15,10 @@ static const CLSID CLSID_XiaoXiongIME =
 static const GUID GUID_XiaoXiongProfile =
 { 0x291e3a15, 0x336f, 0x47b2, { 0xa4, 0x08, 0xdf, 0x6a, 0xcd, 0xd7, 0x1c, 0xd4 } };
 
+// Composition preedit display attribute GUID: {7E8C3B9D-4F12-4A9E-9B61-2C4D5E8F1A3B}
+static const GUID GUID_XiaoXiongInputAttribute =
+{ 0x7e8c3b9d, 0x4f12, 0x4a9e, { 0x9b, 0x61, 0x2c, 0x4d, 0x5e, 0x8f, 0x1a, 0x3b } };
+
 static const WCHAR kServiceName[] = L"小熊拼音";
 static const LANGID kLangId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED); // 0x0804
 

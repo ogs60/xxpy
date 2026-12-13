@@ -139,18 +139,22 @@ pub struct PinyinEngine {
 impl PinyinEngine {
     /// 使用内置默认词库创建引擎实例（自动加载 `dicts/full.tsv` 与用户历史词库）
     pub fn new() -> Self {
-        let mut dict = Dictionary::with_starter_dict();
+        let mut engine = Self::new_empty();
         for candidate_path in ["dicts/full.tsv", "core/dicts/full.tsv"] {
             if std::path::Path::new(candidate_path).exists() {
-                let _ = dict.load_tsv_file(candidate_path);
+                let _ = engine.dict.load_tsv_file(candidate_path);
                 break;
             }
         }
-        let mut engine = Self::with_dictionary(dict, EngineConfig::default());
         if let Some(user_path) = detect_default_user_dict_path() {
             engine.set_user_dict_path(user_path);
         }
         engine
+    }
+
+    /// 仅使用内置基础词库创建干净的引擎实例（不探测当前工作目录或环境变量，适合各端宿主显式加载词库）
+    pub fn new_empty() -> Self {
+        Self::with_dictionary(Dictionary::with_starter_dict(), EngineConfig::default())
     }
 
     /// 使用自定义词典与配置创建引擎实例（不读写磁盘，适合测试）
@@ -307,6 +311,94 @@ impl PinyinEngine {
     /// 获取当前只读状态快照（无上屏事件）
     pub fn state(&self) -> InputState {
         self.build_state(None, false)
+    }
+
+    /// 只读预判当前状态下是否会消费该按键（与 `process_key` 的 `handled` 结果保持严格一致）
+    pub fn will_consume_key(&self, event: &KeyEvent) -> bool {
+        match *event {
+            KeyEvent::ToggleEnglish => true,
+            KeyEvent::Escape | KeyEvent::Backspace | KeyEvent::Enter => {
+                !self.raw_input.is_empty() || !self.locked_segments.is_empty()
+            }
+            KeyEvent::Space
+            | KeyEvent::PageUp
+            | KeyEvent::PageDown
+            | KeyEvent::SelectPrev
+            | KeyEvent::SelectNext => !self.raw_input.is_empty(),
+            KeyEvent::SelectAssociation(idx) => {
+                self.raw_input.is_empty() && idx < self.active_associations.len()
+            }
+            KeyEvent::Char(ch) => self.will_consume_char(ch),
+        }
+    }
+
+    fn will_consume_char(&self, ch: char) -> bool {
+        if !self.chinese_mode {
+            return false;
+        }
+        if self.raw_input.is_empty() && self.locked_segments.is_empty() {
+            if ch.is_ascii_digit() {
+                return false;
+            }
+            if self.last_char_was_digit && (ch == '.' || ch == ':') {
+                return true;
+            }
+        }
+        if !self.raw_input.is_empty() && self.is_url_or_email_mode() && is_url_or_email_body_char(ch)
+        {
+            return true;
+        }
+        if !self.raw_input.is_empty()
+            && self.locked_segments.is_empty()
+            && !self.is_v_special_mode()
+            && should_enter_url_or_email(&self.raw_input, ch)
+        {
+            return true;
+        }
+        if !self.raw_input.is_empty() && self.is_v_expr_mode() {
+            if is_v_expr_char(ch) || ch == '=' {
+                return true;
+            }
+        }
+        if ch.to_ascii_lowercase().is_ascii_lowercase() {
+            return true;
+        }
+        if self.is_v_root_menu() && matches!(ch, '0' | '(' | '\'') {
+            return true;
+        }
+        if self.is_v_symbol_menu()
+            && (matches!(ch, '0' | '.' | '+' | '*' | '/' | '(' | ')' | '^' | '%')
+                || ch
+                    .to_digit(10)
+                    .is_some_and(|d| (d as usize) > self.config.page_size))
+        {
+            return true;
+        }
+        if ch == ';'
+            && self.config.shuangpin.uses_semicolon()
+            && !self.raw_input.is_empty()
+            && !self.is_v_special_mode()
+            && !self.is_url_or_email_mode()
+        {
+            return true;
+        }
+        if ch == '\'' && !self.raw_input.is_empty() {
+            return true;
+        }
+        if !self.raw_input.is_empty() {
+            if let Some(digit) = ch.to_digit(10) {
+                if (digit >= 1 && (digit as usize) <= self.config.page_size)
+                    || (self.is_v_root_menu() && (1..=9).contains(&digit))
+                {
+                    return true;
+                }
+            }
+            if ch == '-' || ch == '=' {
+                return true;
+            }
+            return try_map_cn_punctuation(ch).is_some() || ch == '"';
+        }
+        try_map_cn_punctuation(ch).is_some() || matches!(ch, '"' | '\'')
     }
 
     /// 处理按键事件并更新状态
@@ -3412,5 +3504,70 @@ mod tests {
 
         let st_ai = type_str(&mut engine, "ol");
         assert_eq!(st_ai.candidates[0].text, "爱");
+    }
+
+    #[test]
+    fn will_consume_key_matches_process_key_handled() {
+        let scenarios: &[(&str, ShuangpinScheme, bool)] = &[
+            ("", ShuangpinScheme::Full, true),
+            ("", ShuangpinScheme::Full, false),
+            ("nihao", ShuangpinScheme::Full, true),
+            ("v", ShuangpinScheme::Full, true),
+            ("v1", ShuangpinScheme::Full, true),
+            ("v1+2", ShuangpinScheme::Full, true),
+            ("www.", ShuangpinScheme::Full, true),
+            ("b", ShuangpinScheme::Sogou, true),
+        ];
+        let events = [
+            KeyEvent::ToggleEnglish,
+            KeyEvent::Escape,
+            KeyEvent::Backspace,
+            KeyEvent::Enter,
+            KeyEvent::Space,
+            KeyEvent::PageUp,
+            KeyEvent::PageDown,
+            KeyEvent::SelectPrev,
+            KeyEvent::SelectNext,
+            KeyEvent::SelectAssociation(0),
+            KeyEvent::Char('a'),
+            KeyEvent::Char('Z'),
+            KeyEvent::Char('0'),
+            KeyEvent::Char('1'),
+            KeyEvent::Char('5'),
+            KeyEvent::Char('6'),
+            KeyEvent::Char('.'),
+            KeyEvent::Char(':'),
+            KeyEvent::Char(','),
+            KeyEvent::Char(';'),
+            KeyEvent::Char('\''),
+            KeyEvent::Char('"'),
+            KeyEvent::Char('-'),
+            KeyEvent::Char('='),
+            KeyEvent::Char('['),
+            KeyEvent::Char(']'),
+            KeyEvent::Char('/'),
+            KeyEvent::Char('@'),
+            KeyEvent::Char('+'),
+            KeyEvent::Char('('),
+            KeyEvent::Char(' '),
+        ];
+        for &(seed, scheme, cn_mode) in scenarios {
+            for ev in &events {
+                let mut engine = new_starter_engine();
+                engine.set_shuangpin_scheme(scheme);
+                if !cn_mode {
+                    engine.process_key(KeyEvent::ToggleEnglish);
+                }
+                if !seed.is_empty() {
+                    type_str(&mut engine, seed);
+                }
+                let pred = engine.will_consume_key(ev);
+                let actual = engine.process_key(ev.clone()).handled;
+                assert_eq!(
+                    pred, actual,
+                    "mismatch for seed={seed:?} scheme={scheme:?} cn={cn_mode} ev={ev:?}"
+                );
+            }
+        }
     }
 }
