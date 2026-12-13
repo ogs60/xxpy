@@ -6,6 +6,8 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -27,6 +29,69 @@ static constexpr UINT WM_SRV_SHOW_CAND     = WM_APP + 1;
 static constexpr UINT WM_SRV_SHOW_TOAST    = WM_APP + 2;
 static constexpr UINT WM_SRV_UPDATE_ANCHOR = WM_APP + 3;
 static constexpr UINT WM_SRV_HIDE_CAND     = WM_APP + 4;
+
+class FileLogger {
+public:
+    void Init() {
+        std::lock_guard<std::mutex> lock(mu_);
+        WCHAR localAppData[MAX_PATH] = {};
+        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localAppData))) {
+            return;
+        }
+        std::wstring dir = std::wstring(localAppData) + L"\\XiaoXiongPinyin";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        path_ = dir + L"\\server.log";
+
+        // 若历史日志超过 512KB 则截断重建，避免无限增长
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        bool truncate = false;
+        if (GetFileAttributesExW(path_.c_str(), GetFileExInfoStandard, &fad)) {
+            if (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 512u * 1024u) {
+                truncate = true;
+            }
+        }
+        HANDLE h = CreateFileW(path_.c_str(), FILE_APPEND_DATA | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               truncate ? CREATE_ALWAYS : OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+    }
+
+    void Log(const char* fmt, ...) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (path_.empty()) return;
+
+        SYSTEMTIME st = {};
+        GetLocalTime(&st);
+        char msg[512];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(msg, sizeof(msg), fmt, ap);
+        va_end(ap);
+
+        char line[600];
+        int n = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] %s\r\n",
+                              st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
+        if (n <= 0) return;
+
+        HANDLE h = CreateFileW(path_.c_str(), FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, line, (DWORD)n, &written, nullptr);
+            CloseHandle(h);
+        }
+    }
+
+private:
+    std::mutex mu_;
+    std::wstring path_;
+};
+
+static FileLogger g_log;
 
 struct SessionContext {
     uint32_t sessionId = 0;
@@ -97,6 +162,7 @@ public:
     }
 
     void Shutdown() {
+        g_log.Log("Server shutting down");
         running_.store(false);
         std::wstring pipeName = BuildIpcPipeName();
         HANDLE h = CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE,
@@ -201,10 +267,11 @@ private:
             std::thread([this, dictPathUtf8, userPathUtf8]() {
                 XxEngine* full = xx_engine_new_empty();
                 if (!full) return;
-                xx_engine_load_dict(full, dictPathUtf8.c_str());
+                int32_t count = xx_engine_load_dict(full, dictPathUtf8.c_str());
                 if (!userPathUtf8.empty()) {
                     xx_engine_set_user_dict(full, userPathUtf8.c_str());
                 }
+                g_log.Log("Async full.tsv loaded (entries=%d)", (int)count);
                 std::lock_guard<std::mutex> lock(engineMu_);
                 if (!running_.load()) {
                     xx_engine_free(full);
@@ -212,6 +279,8 @@ private:
                 }
                 pendingFullEngine_ = full;
             }).detach();
+        } else {
+            g_log.Log("full.tsv not found in exe dir, using builtin dict");
         }
     }
 
@@ -237,6 +306,7 @@ private:
             }
         }
         xx_engine_free(old);
+        g_log.Log("Swapped to full engine (scheme=%u, chineseMode=%d)", scheme, chinese ? 1 : 0);
     }
 
     SessionContext* ActivateSessionLocked(uint32_t sessionId) {
@@ -294,13 +364,17 @@ private:
     }
 
     void HandleClient(HANDLE hPipe) {
+        g_log.Log("Pipe client connected");
         uint32_t boundSessionId = 0;
         std::vector<uint8_t> reqBuf;
 
         while (running_.load()) {
             IpcHeader hdr = {};
             if (!ReadAll(hPipe, &hdr, sizeof(hdr))) break;
-            if (hdr.magic != kIpcMagic || hdr.payloadLen > kIpcMaxPayload) break;
+            if (hdr.magic != kIpcMagic || hdr.payloadLen > kIpcMaxPayload) {
+                g_log.Log("Invalid IPC header (magic=0x%08x, len=%u)", hdr.magic, hdr.payloadLen);
+                break;
+            }
 
             reqBuf.resize(hdr.payloadLen);
             if (hdr.payloadLen > 0 && !ReadAll(hPipe, reqBuf.data(), hdr.payloadLen)) break;
@@ -330,6 +404,9 @@ private:
                     resp.shuangpinScheme = ctx.shuangpinScheme;
                     resp.chineseMode = ctx.chineseMode ? 1 : 0;
                 }
+                g_log.Log("CreateSession sid=%u pid=%u notifyHwnd=0x%llx chinese=%u scheme=%u",
+                          resp.sessionId, req.clientPid, (unsigned long long)req.notifyHwnd,
+                          (unsigned)resp.chineseMode, resp.shuangpinScheme);
                 ok = SendResp(hPipe, hdr.msgType, resp.sessionId, &resp, sizeof(resp));
                 break;
             }
@@ -345,6 +422,7 @@ private:
                     }
                     if (boundSessionId == hdr.sessionId) boundSessionId = 0;
                 }
+                g_log.Log("DestroySession sid=%u", hdr.sessionId);
                 IpcBoolResp resp = { 1, {0, 0, 0} };
                 ok = SendResp(hPipe, hdr.msgType, hdr.sessionId, &resp, sizeof(resp));
                 break;
@@ -385,17 +463,28 @@ private:
                 if (reqBuf.size() >= sizeof(IpcKeyReq)) {
                     IpcKeyReq req = {};
                     std::memcpy(&req, reqBuf.data(), sizeof(req));
-                    std::lock_guard<std::mutex> lock(engineMu_);
-                    if (auto* ctx = ActivateSessionLocked(hdr.sessionId); ctx && engine_) {
-                        if (char* s = xx_engine_process_key(engine_, req.keyKind, req.codepoint)) {
-                            json = s;
-                            EngineState st;
-                            if (ParseEngineState(s, st)) {
-                                ctx->chineseMode = st.chineseMode;
+                    bool parsedOk = false;
+                    bool handled = false;
+                    bool chinese = true;
+                    {
+                        std::lock_guard<std::mutex> lock(engineMu_);
+                        if (auto* ctx = ActivateSessionLocked(hdr.sessionId); ctx && engine_) {
+                            if (char* s = xx_engine_process_key(engine_, req.keyKind, req.codepoint)) {
+                                json = s;
+                                EngineState st;
+                                if (ParseEngineState(s, st)) {
+                                    parsedOk = true;
+                                    handled = st.handled;
+                                    chinese = st.chineseMode;
+                                    ctx->chineseMode = st.chineseMode;
+                                }
+                                xx_string_free(s);
                             }
-                            xx_string_free(s);
                         }
                     }
+                    g_log.Log("ProcessKey sid=%u kind=%u cp=0x%x -> parsed=%d handled=%d chinese=%d",
+                              hdr.sessionId, req.keyKind, req.codepoint,
+                              parsedOk ? 1 : 0, handled ? 1 : 0, chinese ? 1 : 0);
                 }
                 ok = SendResp(hPipe, hdr.msgType, hdr.sessionId, json.data(), (uint32_t)json.size());
                 break;
@@ -452,6 +541,7 @@ private:
                         resp.shuangpinScheme = next;
                     }
                 }
+                g_log.Log("CycleShuangpin sid=%u -> scheme=%u", hdr.sessionId, resp.shuangpinScheme);
                 ok = SendResp(hPipe, hdr.msgType, hdr.sessionId, &resp, sizeof(resp));
                 break;
             }
@@ -552,6 +642,7 @@ private:
             if (!ok) break;
         }
 
+        g_log.Log("Pipe client disconnected (boundSession=%u)", boundSessionId);
         if (boundSessionId != 0) {
             std::lock_guard<std::mutex> lock(engineMu_);
             sessions_.erase(boundSessionId);
@@ -575,9 +666,13 @@ private:
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = FALSE;
-        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kSddl, SDDL_REVISION_1, &sd, nullptr)) {
+        bool sddlOk = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                          kSddl, SDDL_REVISION_1, &sd, nullptr) != FALSE;
+        if (sddlOk) {
             sa.lpSecurityDescriptor = sd;
         }
+        g_log.Log("PipeAcceptLoop listening on %s (sddlOk=%d)",
+                  WideToUtf8(pipeName).c_str(), sddlOk ? 1 : 0);
 
         while (running_.load()) {
             HANDLE hPipe = CreateNamedPipeW(
@@ -589,6 +684,7 @@ private:
                 sd ? &sa : nullptr);
 
             if (hPipe == INVALID_HANDLE_VALUE) {
+                g_log.Log("CreateNamedPipeW failed (err=%lu)", GetLastError());
                 Sleep(100);
                 continue;
             }
@@ -692,8 +788,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         return 0;
     }
 
+    g_log.Init();
+    DWORD sid = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+    g_log.Log("XiaoXiongServer started (pid=%lu, winSession=%lu)", GetCurrentProcessId(), sid);
+
     XiaoXiongServer server;
     if (!server.Init(hInst)) {
+        g_log.Log("XiaoXiongServer Init failed");
         CloseHandle(hMutex);
         return 1;
     }

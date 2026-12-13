@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cwctype>
 
-// 仅引用常量宏（XX_KEY_* / XX_SHUANGPIN_*），极简 DLL 不调用任何 Rust FFI 函数
 extern "C" {
 #include "xiaoxiong.h"
 }
@@ -342,30 +341,27 @@ void CTextService::WriteCompartmentInt(REFGUID rguid, LONG val) {
 
 void CTextService::InitCompartments() {
     if (!threadMgr_) return;
+    // 先将 Compartment 写入当前中英状态，再注册监听，避免初始化默认 0 值反向覆盖
+    SyncCompartmentsFromMode(state_.chineseMode);
+
     ITfCompartmentMgr* compMgr = nullptr;
     if (FAILED(threadMgr_->QueryInterface(IID_ITfCompartmentMgr, (void**)&compMgr)) || !compMgr)
         return;
 
-    auto advise = [&](REFGUID guid, DWORD& cookie) {
-        ITfCompartment* comp = nullptr;
-        if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
-            ITfSource* src = nullptr;
-            if (SUCCEEDED(comp->QueryInterface(IID_ITfSource, (void**)&src)) && src) {
-                if (FAILED(src->AdviseSink(IID_ITfCompartmentEventSink,
-                                           (ITfCompartmentEventSink*)this, &cookie))) {
-                    cookie = TF_INVALID_COOKIE;
-                }
-                src->Release();
+    ITfCompartment* comp = nullptr;
+    if (SUCCEEDED(compMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &comp)) && comp) {
+        ITfSource* src = nullptr;
+        if (SUCCEEDED(comp->QueryInterface(IID_ITfSource, (void**)&src)) && src) {
+            if (FAILED(src->AdviseSink(IID_ITfCompartmentEventSink,
+                                       (ITfCompartmentEventSink*)this, &openCloseSinkCookie_))) {
+                openCloseSinkCookie_ = TF_INVALID_COOKIE;
             }
-            comp->Release();
+            src->Release();
         }
-    };
-
-    advise(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, openCloseSinkCookie_);
-    advise(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, convModeSinkCookie_);
+        comp->Release();
+    }
+    convModeSinkCookie_ = TF_INVALID_COOKIE;
     compMgr->Release();
-
-    SyncCompartmentsFromMode(state_.chineseMode);
 }
 
 void CTextService::UninitCompartments() {
@@ -376,21 +372,19 @@ void CTextService::UninitCompartments() {
     }
     ITfCompartmentMgr* compMgr = nullptr;
     if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfCompartmentMgr, (void**)&compMgr)) && compMgr) {
-        auto unadvise = [&](REFGUID guid, DWORD& cookie) {
-            if (cookie == TF_INVALID_COOKIE) return;
+        if (openCloseSinkCookie_ != TF_INVALID_COOKIE) {
             ITfCompartment* comp = nullptr;
-            if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
+            if (SUCCEEDED(compMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &comp)) && comp) {
                 ITfSource* src = nullptr;
                 if (SUCCEEDED(comp->QueryInterface(IID_ITfSource, (void**)&src)) && src) {
-                    src->UnadviseSink(cookie);
+                    src->UnadviseSink(openCloseSinkCookie_);
                     src->Release();
                 }
                 comp->Release();
             }
-            cookie = TF_INVALID_COOKIE;
-        };
-        unadvise(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, openCloseSinkCookie_);
-        unadvise(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, convModeSinkCookie_);
+            openCloseSinkCookie_ = TF_INVALID_COOKIE;
+        }
+        convModeSinkCookie_ = TF_INVALID_COOKIE;
         compMgr->Release();
     }
 }
@@ -413,11 +407,6 @@ STDMETHODIMP CTextService::OnChange(REFGUID rguid) {
         LONG openVal = 1;
         if (ReadCompartmentInt(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, openVal)) {
             SetChineseModeExternal(openVal != 0);
-        }
-    } else if (IsEqualGUID(rguid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-        LONG convVal = TF_CONVERSIONMODE_NATIVE;
-        if (ReadCompartmentInt(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, convVal)) {
-            SetChineseModeExternal((convVal & TF_CONVERSIONMODE_NATIVE) != 0);
         }
     }
     return S_OK;
