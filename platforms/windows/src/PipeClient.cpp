@@ -1,5 +1,40 @@
 #include "PipeClient.h"
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
+
+namespace {
+
+void LogClientError(const char* fmt, ...) {
+    WCHAR tempDir[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tempDir) == 0) return;
+    std::wstring path = std::wstring(tempDir) + L"xxpy_client.log";
+
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    char line[600];
+    int n = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u][pid=%lu] %s\r\n",
+                          st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                          GetCurrentProcessId(), msg);
+    if (n <= 0) return;
+
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, line, (DWORD)n, &written, nullptr);
+        CloseHandle(h);
+    }
+}
+
+} // namespace
 
 PipeClient::~PipeClient() {
     Disconnect();
@@ -61,6 +96,7 @@ bool PipeClient::TryLaunchServerLocked() {
     if (pos == std::wstring::npos) return false;
     std::wstring exePath = dir.substr(0, pos + 1) + L"XiaoXiongServer.exe";
     if (GetFileAttributesW(exePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        LogClientError("XiaoXiongServer.exe not found next to DLL");
         return false;
     }
 
@@ -71,7 +107,10 @@ bool PipeClient::TryLaunchServerLocked() {
     BOOL ok = CreateProcessW(exePath.c_str(), &cmd[0], nullptr, nullptr, FALSE,
                              CREATE_NO_WINDOW | DETACHED_PROCESS,
                              nullptr, dir.substr(0, pos).c_str(), &si, &pi);
-    if (!ok) return false;
+    if (!ok) {
+        LogClientError("CreateProcessW(XiaoXiongServer.exe) failed err=%lu", GetLastError());
+        return false;
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
@@ -105,9 +144,13 @@ bool PipeClient::ConnectLocked() {
                 }
             }
         }
+        if (h == INVALID_HANDLE_VALUE) {
+            LogClientError("ConnectLocked failed pipe=%s err=%lu",
+                           WideToUtf8(pipeName).c_str(), GetLastError());
+            return false;
+        }
     }
 
-    if (h == INVALID_HANDLE_VALUE) return false;
     pipe_ = h;
     return true;
 }
@@ -119,9 +162,13 @@ bool PipeClient::CreateSessionLocked(uint32_t& outScheme, bool& outChineseMode) 
 
     std::vector<uint8_t> resp;
     if (!TransactLocked(IpcMsgType::CreateSession, &req, sizeof(req), resp, false)) {
+        LogClientError("CreateSessionLocked transact failed");
         return false;
     }
-    if (resp.size() < sizeof(IpcCreateSessionResp)) return false;
+    if (resp.size() < sizeof(IpcCreateSessionResp)) {
+        LogClientError("CreateSessionLocked short resp=%zu", resp.size());
+        return false;
+    }
     IpcCreateSessionResp r = {};
     std::memcpy(&r, resp.data(), sizeof(r));
     sessionId_ = r.sessionId;
@@ -165,6 +212,8 @@ bool PipeClient::TransactLocked(IpcMsgType type,
     }
 
     if (!ioOk) {
+        LogClientError("TransactLocked failed type=%u sid=%u err=%lu",
+                       (unsigned)type, sessionId_, GetLastError());
         CloseHandle(pipe_);
         pipe_ = INVALID_HANDLE_VALUE;
         sessionId_ = 0;
