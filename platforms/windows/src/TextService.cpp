@@ -1,13 +1,58 @@
 #include "TextService.h"
-#include <algorithm>
 #include <oleauto.h>
-#include <shlobj.h>
 #include <cstdint>
+#include <cstdio>
 #include <cwctype>
-#include <thread>
 
+// 仅引用常量宏（XX_KEY_* / XX_SHUANGPIN_*），极简 DLL 不调用任何 Rust FFI 函数
 extern "C" {
 #include "xiaoxiong.h"
+}
+
+static const WCHAR kNotifyWndClass[] = L"XiaoXiongPinyin_IpcNotifyWindow";
+
+// ---------- JSON serialization helper (for ShowCandidate IPC) ----------
+static void AppendJsonEscaped(std::string& out, const std::string& s) {
+    out.push_back('"');
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"':  out.append("\\\""); break;
+        case '\\': out.append("\\\\"); break;
+        case '\b': out.append("\\b"); break;
+        case '\f': out.append("\\f"); break;
+        case '\n': out.append("\\n"); break;
+        case '\r': out.append("\\r"); break;
+        case '\t': out.append("\\t"); break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+                out.append(buf);
+            } else {
+                out.push_back((char)c);
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+}
+
+static std::string SerializeCandidatesJson(const std::vector<CandidateItem>& items) {
+    std::string out;
+    out.reserve(items.size() * 48 + 4);
+    out.push_back('[');
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) out.push_back(',');
+        out.append("{\"text\":");
+        AppendJsonEscaped(out, WideToUtf8(items[i].text));
+        out.append(",\"pinyin\":");
+        AppendJsonEscaped(out, WideToUtf8(items[i].pinyin));
+        out.append(",\"annotation\":");
+        AppendJsonEscaped(out, WideToUtf8(items[i].annotation));
+        out.push_back('}');
+    }
+    out.push_back(']');
+    return out;
 }
 
 // ---------- display attribute COM helpers ----------
@@ -120,119 +165,64 @@ private:
     std::function<HRESULT(TfEditCookie)> fn_;
 };
 
-// ---------- engine init ----------
-static std::wstring DllDir() {
-    WCHAR path[MAX_PATH] = {};
-    GetModuleFileNameW(g_hInst, path, MAX_PATH);
-    std::wstring s = path;
-    size_t pos = s.find_last_of(L"\\/");
-    return pos == std::wstring::npos ? L"." : s.substr(0, pos);
+// ---------- notify window (Server -> DLL UI callback bridge) ----------
+void CTextService::CreateNotifyWindow() {
+    if (notifyHwnd_) return;
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = NotifyWndProc;
+    wc.hInstance = g_hInst;
+    wc.lpszClassName = kNotifyWndClass;
+    RegisterClassW(&wc);
+
+    notifyHwnd_ = CreateWindowExW(
+        0, kNotifyWndClass, L"", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, g_hInst, this);
+    pipe_.SetNotifyHwnd(notifyHwnd_);
 }
 
-void CTextService::ApplyEngineSettings(XxEngine* target) const {
-    if (!target) return;
-    xx_engine_set_shuangpin(target, shuangpinScheme_);
-    if (hasFuzzyFlags_) {
-        xx_engine_set_fuzzy_flags(target, fuzzyFlags_);
-    }
-    if (hasPageSize_) {
-        xx_engine_set_page_size(target, pageSize_);
+void CTextService::DestroyNotifyWindow() {
+    pipe_.SetNotifyHwnd(nullptr);
+    if (notifyHwnd_) {
+        DestroyWindow(notifyHwnd_);
+        notifyHwnd_ = nullptr;
     }
 }
 
-void CTextService::InitEngine() {
-    if (engine_) return;
-    engine_ = xx_engine_new_empty();
-    if (!engine_) return;
-
-    std::string userPathUtf8;
-    WCHAR appData[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData))) {
-        std::wstring dir = std::wstring(appData) + L"\\XiaoXiongPinyin";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        std::wstring userPath = dir + L"\\user.tsv";
-        userPathUtf8 = WideToUtf8(userPath);
-        xx_engine_set_user_dict(engine_, userPathUtf8.c_str());
+LRESULT CALLBACK CTextService::NotifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* self = (CTextService*)((CREATESTRUCTW*)lp)->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)self);
+        return TRUE;
     }
+    auto* self = (CTextService*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
-    LoadUserSettings();
-    ApplyEngineSettings(engine_);
-
-    std::wstring dictPath = DllDir() + L"\\full.tsv";
-    if (GetFileAttributesW(dictPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        auto load = std::make_shared<AsyncEngineLoad>();
-        asyncLoad_ = load;
-        std::string dictPathUtf8 = WideToUtf8(dictPath);
-        uint32_t scheme = shuangpinScheme_;
-        bool hasFuzzy = hasFuzzyFlags_;
-        uint32_t fuzzy = fuzzyFlags_;
-        bool hasPage = hasPageSize_;
-        uint32_t pageSz = pageSize_;
-        InterlockedIncrement(&g_cRefDll);
-        std::thread([load, dictPathUtf8, userPathUtf8, scheme, hasFuzzy, fuzzy, hasPage, pageSz]() {
-            XxEngine* full = xx_engine_new_empty();
-            if (full) {
-                xx_engine_load_dict(full, dictPathUtf8.c_str());
-                if (!userPathUtf8.empty()) {
-                    xx_engine_set_user_dict(full, userPathUtf8.c_str());
-                }
-                xx_engine_set_shuangpin(full, scheme);
-                if (hasFuzzy) xx_engine_set_fuzzy_flags(full, fuzzy);
-                if (hasPage) xx_engine_set_page_size(full, pageSz);
+    if (msg == WM_XX_CAND_CLICK || msg == WM_XX_CAND_RCLICK || msg == WM_XX_CAND_WHEEL) {
+        uint32_t sid = (uint32_t)wp;
+        if (sid != 0 && sid == self->pipe_.SessionId()) {
+            if (msg == WM_XX_CAND_CLICK) {
+                self->OnCandidateClicked((int)lp);
+            } else if (msg == WM_XX_CAND_RCLICK) {
+                self->CycleShuangpinScheme(self->activeContext_);
+            } else if (msg == WM_XX_CAND_WHEEL) {
+                self->OnCandidateWheel(lp != 0);
             }
-            {
-                std::lock_guard<std::mutex> lock(load->mu);
-                if (load->cancelled || !full) {
-                    if (full) xx_engine_free(full);
-                } else {
-                    load->fullEngine = full;
-                    load->ready = true;
-                }
-            }
-            InterlockedDecrement(&g_cRefDll);
-        }).detach();
-    }
-}
-
-void CTextService::MaybeSwapFullEngine() {
-    if (!asyncLoad_ || Composing() || AssocShowing()) return;
-    XxEngine* readyEngine = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(asyncLoad_->mu);
-        if (!asyncLoad_->ready || !asyncLoad_->fullEngine) return;
-        readyEngine = asyncLoad_->fullEngine;
-        asyncLoad_->fullEngine = nullptr;
-    }
-    asyncLoad_.reset();
-
-    XxEngine* old = engine_;
-    engine_ = readyEngine;
-    ApplyEngineSettings(engine_);
-    if (!state_.chineseMode) {
-        if (char* json = xx_engine_process_key(engine_, XX_KEY_TOGGLE_ENGLISH, 0)) {
-            xx_string_free(json);
         }
+        return 0;
     }
-    if (old) xx_engine_free(old);
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 // ---------- lifecycle ----------
 CTextService::CTextService() { InterlockedIncrement(&g_cRefDll); }
 CTextService::~CTextService() {
-    if (auto load = std::move(asyncLoad_)) {
-        std::lock_guard<std::mutex> lock(load->mu);
-        load->cancelled = true;
-        if (load->fullEngine) {
-            xx_engine_free(load->fullEngine);
-            load->fullEngine = nullptr;
-        }
-    }
+    pipe_.DestroySession();
+    DestroyNotifyWindow();
     UninitCompartments();
     UninitLangBar();
     UnadviseTextLayoutSink();
     if (composition_) composition_->Release();
     if (activeContext_) activeContext_->Release();
-    if (engine_) xx_engine_free(engine_);
     if (threadMgr_) threadMgr_->Release();
     InterlockedDecrement(&g_cRefDll);
 }
@@ -241,8 +231,9 @@ STDMETHODIMP CTextService::QueryInterface(REFIID riid, void** ppv) {
     if (!ppv) return E_INVALIDARG;
     *ppv = nullptr;
     if (IsEqualIID(riid, IID_IUnknown) ||
-        IsEqualIID(riid, IID_ITfTextInputProcessor))
-        *ppv = (ITfTextInputProcessor*)this;
+        IsEqualIID(riid, IID_ITfTextInputProcessor) ||
+        IsEqualIID(riid, IID_ITfTextInputProcessorEx))
+        *ppv = (ITfTextInputProcessorEx*)this;
     else if (IsEqualIID(riid, IID_ITfKeyEventSink))
         *ppv = (ITfKeyEventSink*)this;
     else if (IsEqualIID(riid, IID_ITfCompositionSink))
@@ -263,6 +254,19 @@ STDMETHODIMP_(ULONG) CTextService::Release() {
     LONG r = InterlockedDecrement(&refCount_);
     if (r == 0) delete this;
     return r;
+}
+
+void CTextService::EnsureServerConnected() {
+    if (pipe_.SessionId() != 0) return;
+    uint32_t scheme = shuangpinScheme_;
+    bool chinese = state_.chineseMode;
+    if (pipe_.EnsureSession(scheme, chinese)) {
+        shuangpinScheme_ = scheme;
+        if (state_.chineseMode != chinese) {
+            state_.chineseMode = chinese;
+            SyncCompartmentsFromMode(chinese);
+        }
+    }
 }
 
 // ---------- Language Bar & Compartment ----------
@@ -420,9 +424,15 @@ STDMETHODIMP CTextService::OnChange(REFGUID rguid) {
 }
 
 STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
+    return ActivateEx(ptm, tid, 0);
+}
+
+STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptm, TfClientId tid, DWORD dwFlags) {
+    if (!ptm) return E_INVALIDARG;
     threadMgr_ = ptm;
     threadMgr_->AddRef();
     clientId_ = tid;
+    activateFlags_ = dwFlags;
 
     ITfKeystrokeMgr* keyMgr = nullptr;
     if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
@@ -442,11 +452,9 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
         catMgr->RegisterGUID(GUID_XiaoXiongInputAttribute, &displayAttrAtom_);
         catMgr->Release();
     }
-    InitEngine();
-    candWnd_.Create(g_hInst);
-    candWnd_.SetClickHandler([this](int idx) { OnCandidateClicked(idx); });
-    candWnd_.SetRightClickHandler([this]() { CycleShuangpinScheme(activeContext_); });
-    candWnd_.SetWheelHandler([this](bool nextPage) { OnCandidateWheel(nextPage); });
+
+    CreateNotifyWindow();
+    EnsureServerConnected();
     InitLangBar();
     InitCompartments();
     return S_OK;
@@ -455,7 +463,9 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptm, TfClientId tid) {
 STDMETHODIMP CTextService::Deactivate() {
     UninitCompartments();
     UninitLangBar();
-    candWnd_.Destroy();
+    pipe_.HideCandidate();
+    pipe_.DestroySession();
+    DestroyNotifyWindow();
     UnadviseTextLayoutSink();
     if (composition_) {
         composition_->Release();
@@ -465,13 +475,13 @@ STDMETHODIMP CTextService::Deactivate() {
         activeContext_->Release();
         activeContext_ = nullptr;
     }
-    if (engine_) xx_engine_reset(engine_);
     state_ = EngineState{};
     shiftDown_ = false;
     shiftTapClean_ = false;
     afterDigit_ = false;
     hasLastTestKey_ = false;
     displayAttrAtom_ = TF_INVALID_GUIDATOM;
+    activateFlags_ = 0;
     if (threadMgr_) {
         ITfKeystrokeMgr* keyMgr = nullptr;
         if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&keyMgr))) {
@@ -547,13 +557,10 @@ void CTextService::CleanupStaleComposition() {
     bool prevMode = state_.chineseMode;
     state_ = EngineState{};
     state_.chineseMode = prevMode;
-    if (engine_) {
-        xx_engine_reset(engine_);
-        if (char* json = xx_engine_state_json(engine_)) {
-            EngineState synced;
-            if (ParseEngineState(json, synced)) state_ = synced;
-            xx_string_free(json);
-        }
+    std::string json;
+    if (pipe_.ResetSession(json) && !json.empty()) {
+        EngineState synced;
+        if (ParseEngineState(json.c_str(), synced)) state_ = synced;
     }
 }
 
@@ -798,12 +805,14 @@ void CTextService::ApplyState(ITfContext* pic, const EngineState& st) {
     }
 
     if (!st.preedit.empty()) {
-        candWnd_.Show(CandidateHeader(st, shuangpinScheme_), st.candidates, st.highlightedIndex,
-                      st.page, st.totalPages, anchor);
+        std::string itemsJson = SerializeCandidatesJson(st.candidates);
+        pipe_.ShowCandidate(CandidateHeader(st, shuangpinScheme_), itemsJson,
+                            st.highlightedIndex, st.page, st.totalPages, anchor);
     } else if (AssocShowing()) {
-        candWnd_.Show(L"联想 · 按1-5选词", st.associations, -1, 0, 1, anchor);
+        std::string itemsJson = SerializeCandidatesJson(st.associations);
+        pipe_.ShowCandidate(L"联想 · 按1-5选词", itemsJson, -1, 0, 1, anchor);
     } else {
-        candWnd_.Hide();
+        pipe_.HideCandidate();
     }
 }
 
@@ -839,7 +848,7 @@ static bool IsModifierVk(WPARAM wParam) {
     }
 }
 
-bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const {
+bool CTextService::MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) {
     codepoint = 0;
     switch (wParam) {
     case VK_BACK:   keyKind = XX_KEY_BACKSPACE;   return true;
@@ -865,20 +874,22 @@ static bool IsShuangpinCycleHotkey(WPARAM wParam) {
            !KeyDown(VK_MENU) && !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
 }
 
-bool CTextService::PredictEaten(WPARAM wParam) const {
+bool CTextService::PredictEaten(WPARAM wParam) {
     if (IsShuangpinCycleHotkey(wParam)) return true;
     if (KeyDown(VK_CONTROL) || KeyDown(VK_MENU) ||
         KeyDown(VK_LWIN) || KeyDown(VK_RWIN))
         return false;
     if (!state_.chineseMode) return false;
     if (GetKeyState(VK_CAPITAL) & 0x0001) return false;
-    if (!engine_) return false;
+
+    EnsureServerConnected();
+    if (pipe_.SessionId() == 0) return false;
 
     if (AssocShowing()) {
         if (wParam == VK_ESCAPE) return true;
         WCHAR ch = 0;
         if (VkToChar(wParam, ch) && ch >= L'1' && ch <= L'5') {
-            return xx_engine_will_consume_key(engine_, XX_KEY_SELECT_ASSOC, (uint32_t)(ch - L'1')) != 0;
+            return pipe_.WillConsumeKey(XX_KEY_SELECT_ASSOC, (uint32_t)(ch - L'1'));
         }
     }
 
@@ -888,64 +899,23 @@ bool CTextService::PredictEaten(WPARAM wParam) const {
         keyKind == XX_KEY_CHAR && (codepoint == L'.' || codepoint == L':')) {
         return false;
     }
-    return xx_engine_will_consume_key(engine_, keyKind, codepoint) != 0;
+    return pipe_.WillConsumeKey(keyKind, codepoint);
 }
 
 void CTextService::DismissAssociations() {
     if (!state_.associations.empty()) {
         state_.associations.clear();
-        if (engine_ && !Composing()) {
-            char* json = xx_engine_process_key(engine_, XX_KEY_ESCAPE, 0);
-            if (json) xx_string_free(json);
+        if (!Composing()) {
+            std::string dummy;
+            pipe_.ProcessKey(XX_KEY_ESCAPE, 0, dummy);
         }
-        candWnd_.Hide();
-    }
-}
-
-void CTextService::LoadUserSettings() {
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\XiaoXiongPinyin", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        auto queryDword = [&](const WCHAR* name, DWORD& outVal) -> bool {
-            DWORD val = 0;
-            DWORD sz = sizeof(val);
-            DWORD type = REG_DWORD;
-            if (RegQueryValueExW(hKey, name, nullptr, &type, (LPBYTE)&val, &sz) == ERROR_SUCCESS &&
-                type == REG_DWORD) {
-                outVal = val;
-                return true;
-            }
-            return false;
-        };
-
-        DWORD val = 0;
-        if (queryDword(L"ShuangpinScheme", val) && val <= XX_SHUANGPIN_SOGOU) {
-            shuangpinScheme_ = val;
-        }
-        if (queryDword(L"FuzzyFlags", val)) {
-            hasFuzzyFlags_ = true;
-            fuzzyFlags_ = val & 0x7FFu; // bit0..bit10
-        }
-        if (queryDword(L"PageSize", val) && val >= 1) {
-            hasPageSize_ = true;
-            pageSize_ = std::clamp<uint32_t>(val, 1u, 9u);
-        }
-        RegCloseKey(hKey);
-    }
-}
-
-void CTextService::SaveShuangpinSetting() const {
-    HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\XiaoXiongPinyin", 0, nullptr,
-                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-        DWORD val = shuangpinScheme_;
-        RegSetValueExW(hKey, L"ShuangpinScheme", 0, REG_DWORD, (const BYTE*)&val, sizeof(val));
-        RegCloseKey(hKey);
+        pipe_.HideCandidate();
     }
 }
 
 void CTextService::ToggleChineseMode(ITfContext* pic) {
-    MaybeSwapFullEngine();
-    if (!engine_) return;
+    EnsureServerConnected();
+    if (pipe_.SessionId() == 0) return;
     DispatchKey(pic, XX_KEY_TOGGLE_ENGLISH, 0);
 }
 
@@ -958,14 +928,16 @@ void CTextService::SetChineseModeExternal(bool chineseMode) {
 }
 
 void CTextService::CycleShuangpinScheme(ITfContext* pic) {
-    MaybeSwapFullEngine();
-    if (!engine_) return;
-    shuangpinScheme_ = (shuangpinScheme_ == XX_SHUANGPIN_FULL) ? XX_SHUANGPIN_SOGOU : XX_SHUANGPIN_FULL;
-    SaveShuangpinSetting();
-    xx_engine_set_shuangpin(engine_, shuangpinScheme_);
+    EnsureServerConnected();
+    uint32_t nextScheme = shuangpinScheme_;
+    if (!pipe_.CycleShuangpin(nextScheme)) return;
+    shuangpinScheme_ = nextScheme;
 
     if (Composing() && pic) {
-        ApplyEngineJson(pic, xx_engine_state_json(engine_));
+        std::string json;
+        if (pipe_.GetStateJson(json)) {
+            ApplyEngineJson(pic, json);
+        }
         return;
     }
 
@@ -980,34 +952,36 @@ void CTextService::CycleShuangpinScheme(ITfContext* pic) {
     }
     std::wstring title = L"拼音方案已切换 (Ctrl+Shift+D / 右键候选窗)";
     std::wstring msg = std::wstring(L"当前：") + ShuangpinName(shuangpinScheme_);
-    candWnd_.ShowToast(title, msg, anchor);
+    pipe_.ShowToast(title, msg, anchor);
 }
 
 void CTextService::OnCandidateClicked(int index) {
-    if (index < 0 || !activeContext_ || !engine_) return;
+    if (index < 0 || !activeContext_) return;
+    EnsureServerConnected();
     if (Composing()) {
-        ApplyEngineJson(activeContext_, xx_engine_select_candidate(engine_, (uint32_t)index));
+        std::string json;
+        if (pipe_.SelectCandidate((uint32_t)index, json)) {
+            ApplyEngineJson(activeContext_, json);
+        }
     } else if (AssocShowing()) {
         DispatchKey(activeContext_, XX_KEY_SELECT_ASSOC, (uint32_t)index);
     }
 }
 
 void CTextService::OnCandidateWheel(bool nextPage) {
-    if (!Composing() || !activeContext_ || !engine_) return;
+    if (!Composing() || !activeContext_) return;
     DispatchKey(activeContext_, nextPage ? XX_KEY_PAGE_DOWN : XX_KEY_PAGE_UP, 0);
 }
 
-bool CTextService::ApplyEngineJson(ITfContext* pic, char* json) {
-    if (!json) return false;
+bool CTextService::ApplyEngineJson(ITfContext* pic, const std::string& json) {
+    if (json.empty()) return false;
     EngineState st;
-    bool ok = ParseEngineState(json, st);
-    xx_string_free(json);
-    if (!ok) return false;
+    if (!ParseEngineState(json.c_str(), st)) return false;
     if (!st.handled) {
         bool modeChanged = (state_.chineseMode != st.chineseMode);
         state_ = st;
         if (modeChanged) SyncCompartmentsFromMode(state_.chineseMode);
-        if (!Composing() && !AssocShowing()) candWnd_.Hide();
+        if (!Composing() && !AssocShowing()) pipe_.HideCandidate();
         return false;
     }
     ApplyState(pic, st);
@@ -1015,16 +989,16 @@ bool CTextService::ApplyEngineJson(ITfContext* pic, char* json) {
 }
 
 bool CTextService::DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint) {
-    MaybeSwapFullEngine();
-    if (!engine_) return false;
+    EnsureServerConnected();
     if (pic && pic != activeContext_) {
         SetActiveContext(pic);
     }
-    return ApplyEngineJson(pic, xx_engine_process_key(engine_, keyKind, codepoint));
+    std::string json;
+    if (!pipe_.ProcessKey(keyKind, codepoint, json)) return false;
+    return ApplyEngineJson(pic, json);
 }
 
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) {
-    MaybeSwapFullEngine();
     if (pic && pic != activeContext_) {
         SetActiveContext(pic);
     }
@@ -1070,7 +1044,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOO
         return S_OK;
     }
     shiftTapClean_ = false;
-    MaybeSwapFullEngine();
     if (pic && pic != activeContext_) {
         SetActiveContext(pic);
     }
@@ -1110,7 +1083,6 @@ STDMETHODIMP CTextService::OnTestKeyUp(ITfContext*, WPARAM wParam, LPARAM, BOOL*
                    !KeyDown(VK_CONTROL) && !KeyDown(VK_MENU) &&
                    !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
         if (tap) {
-            // 返回 TRUE 确保严格 TSF 宿主一定会回调 OnKeyUp 执行中英切换
             *pfEaten = TRUE;
             return S_OK;
         }
@@ -1129,7 +1101,7 @@ STDMETHODIMP CTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL*
                    !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
         shiftDown_ = false;
         shiftTapClean_ = false;
-        if (tap && engine_) {
+        if (tap) {
             ToggleChineseMode(pic);
             *pfEaten = TRUE;
         }
@@ -1150,8 +1122,9 @@ STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground) {
         hasLastTestKey_ = false;
         DismissAssociations();
         CleanupStaleComposition();
-        candWnd_.Hide();
+        pipe_.HideCandidate();
     } else {
+        EnsureServerConnected();
         SyncCompartmentsFromMode(state_.chineseMode);
     }
     return S_OK;
@@ -1166,15 +1139,12 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
         bool prevMode = state_.chineseMode;
         state_ = EngineState{};
         state_.chineseMode = prevMode;
-        if (engine_) {
-            xx_engine_reset(engine_);
-            if (char* json = xx_engine_state_json(engine_)) {
-                EngineState synced;
-                if (ParseEngineState(json, synced)) state_ = synced;
-                xx_string_free(json);
-            }
+        std::string json;
+        if (pipe_.ResetSession(json) && !json.empty()) {
+            EngineState synced;
+            if (ParseEngineState(json.c_str(), synced)) state_ = synced;
         }
-        candWnd_.Hide();
+        pipe_.HideCandidate();
     }
     return S_OK;
 }
@@ -1190,7 +1160,7 @@ STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*
         hasLastTestKey_ = false;
         DismissAssociations();
         CleanupStaleComposition();
-        candWnd_.Hide();
+        pipe_.HideCandidate();
     }
     if (pdimFocus) {
         ITfContext* topCtx = nullptr;
@@ -1242,7 +1212,7 @@ STDMETHODIMP CTextService::OnLayoutChange(ITfContext* pic, TfLayoutCode lcode, I
         if (pic == activeContext_ && (Composing() || AssocShowing())) {
             POINT pt = {};
             if (TryGetTextAnchor(pic, ec, pt)) {
-                candWnd_.UpdateAnchor(pt);
+                pipe_.UpdateAnchor(pt);
             }
         }
         return S_OK;

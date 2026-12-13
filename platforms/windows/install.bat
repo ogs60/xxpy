@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-rem Install XiaoXiong Pinyin TSF IME (x64 + x86, Run as Administrator)
+rem Install XiaoXiong Pinyin TSF IME (x64 + x86 thin DLLs + XiaoXiongServer.exe, Run as Administrator)
 setlocal
 cd /d %~dp0
 
@@ -13,24 +13,43 @@ if errorlevel 1 (
 
 set DEST=%ProgramFiles%\XiaoXiongPinyin
 
+set SRV=build-x64\Release\XiaoXiongServer.exe
+if not exist "%SRV%" set SRV=XiaoXiongServer.exe
+
 set DLL64=build-x64\Release\XiaoXiongPinyin.dll
-if not exist "%DLL64%" set DLL64=build\Release\XiaoXiongPinyin.dll
 if not exist "%DLL64%" set DLL64=XiaoXiongPinyin.dll
 
 set DLL32=build-x86\Release\XiaoXiongPinyin.dll
 if not exist "%DLL32%" set DLL32=XiaoXiongPinyin32.dll
 
-if not exist "%DLL64%" if not exist "%DLL32%" (
-    echo 找不到 XiaoXiongPinyin.dll，请先运行 build.bat 构建，或把预编译 DLL 放到本目录。
+if not exist "%SRV%" (
+    echo 找不到 XiaoXiongServer.exe，请先运行 build.bat 构建，或把预编译文件放到本目录。
     pause
     exit /b 1
 )
+if not exist "%DLL64%" if not exist "%DLL32%" (
+    echo 找不到 XiaoXiongPinyin.dll，请先运行 build.bat 构建。
+    pause
+    exit /b 1
+)
+
+echo ==^> 停止旧版 XiaoXiongServer.exe...
+taskkill /im XiaoXiongServer.exe >nul 2>&1
+timeout /t 1 /nobreak >nul
+taskkill /f /im XiaoXiongServer.exe >nul 2>&1
 
 echo ==^> 安装到 %DEST% ...
 if not exist "%DEST%" mkdir "%DEST%"
 
 del /f /q "%DEST%\XiaoXiongPinyin*.dll.old*" >nul 2>&1
 set NEED_RESTART=0
+
+copy /y "%SRV%" "%DEST%\XiaoXiongServer.exe" >nul
+if errorlevel 1 (
+    echo [错误] 复制 XiaoXiongServer.exe 失败！
+    pause
+    exit /b 1
+)
 
 if exist "%DLL64%" (
     if exist "%DEST%\XiaoXiongPinyin.dll" del /f /q "%DEST%\XiaoXiongPinyin.dll" >nul 2>&1
@@ -98,10 +117,16 @@ if exist "%DEST%\XiaoXiongPinyin32.dll" (
     for %%F in ("%DEST%\XiaoXiongPinyin32.dll") do echo 已安装 x86 DLL: %%~tF  大小: %%~zF 字节
 )
 
+for %%F in ("%DEST%\XiaoXiongServer.exe") do echo 已安装 Server : %%~tF  大小: %%~zF 字节
+
+echo ==^> 配置开机自启并启动后台服务 XiaoXiongServer.exe...
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v "XiaoXiongPinyinServer" /t REG_SZ /d "\"%DEST%\XiaoXiongServer.exe\"" /f >nul
+start "" "%DEST%\XiaoXiongServer.exe"
+
 echo.
 if "%NEED_RESTART%"=="1" (
     echo [重要提示] 检测到旧版 DLL 正被已打开的程序占用，已自动移开并写入新版。
-    echo 请彻底退出并重新打开测试软件（或注销重登 Windows），否则当前窗口仍会使用内存中的旧版！
+    echo 词库与引擎升级已随 XiaoXiongServer.exe 立即生效；如需刷新外壳逻辑，请重启对应应用。
     echo.
 )
 echo 安装完成。请去 设置 - 时间和语言 - 语言和区域 - 中文 - 键盘，

@@ -1,62 +1,51 @@
-# Windows 10 外壳设计说明 (Phase 5)
+# 小熊拼音 Windows 端（TSF + 独立服务架构）
 
-## 1. 为什么必须采用「轻量 TSF DLL + 独立 UI 进程」
-Windows 10 下输入法基于 **TSF (Text Services Framework)**，以 COM DLL 形式被系统直接加载到**每一个目标应用进程**（记事本、浏览器、微信、UWP 应用等）中：
-- UWP / AppContainer 沙箱会限制进程内直接弹窗和读写用户目录。
-- 宿主的进程架构可能同时存在 `x86` 和 `x64`。
-- 如果引擎和 UI 全塞在 TSF DLL 内，一旦有 Bug 会导致目标应用崩溃，且卸载升级极易被文件锁死。
+Windows 10 / 11 原生 TSF（Text Services Framework）输入法外壳，支持 64 位与 32 位桌面应用、UWP / AppContainer 沙箱应用（Edge、商店、Windows 终端等）。
 
-## 2. 推荐拆分架构
+## 架构说明
 
-```text
-[目标应用进程 (x64/x86)]
-   └── XiaoXiongTSF.dll (极简 C++ COM)
-          ├── ITfTextInputProcessorEx
-          ├── ITfKeyEventSink (拦截按键)
-          └── ITfEditSession  (更新 Composition 预编辑串与上屏文本)
-                 │
-                 │  Named Pipe (极低延迟 IPC)
-                 ▼
-[独立后台服务与 UI 进程 (XiaoXiongServer.exe)]
-   ├── 持有 xiaoxiong_core.dll (Rust 内核 + 词库读写)
-   └── DirectWrite / Win32 Layered Window (自绘高 DPI 候选窗)
-```
+采用「**极简 TSF DLL（x64 + x86） + 独立后台服务与 UI 进程 `XiaoXiongServer.exe`（x64）**」分离架构：
 
-## 3. 编译 Rust Windows DLL
+* **`XiaoXiongPinyin.dll` / `XiaoXiongPinyin32.dll`**：极简 TSF 外壳，仅实现 `ITfTextInputProcessorEx`、`ITfKeyEventSink`、`ITfDisplayAttributeProvider`、`ITfTextLayoutSink`、`ITfLangBarItemButton` 与 `ITfCompartmentEventSink`，不链接 Rust 核心库，体积轻量。
+* **`XiaoXiongServer.exe`**：单实例后台服务进程，独占链接 `xiaoxiong_core.lib`：
+  * 全系统仅加载 1 份 `full.tsv` 完整词库，消除多宿主进程内存冗余；
+  * 统一读写 `%APPDATA%\XiaoXiongPinyin\user.tsv`，避免多进程写冲突与 UWP 沙箱写权限受限；
+  * 通过带 AppContainer 权限（`S-1-15-2-1` / Low Integrity）的 Named Pipe 为所有 64/32 位与 UWP 宿主提供按 `sessionId` 隔离的引擎服务；
+  * 统一托管候选窗渲染（Per-Monitor DPI、双缓冲防闪烁、深浅色自适应、悬停高亮、滚轮翻页）。
 
-在 Windows (MSVC) 环境执行：
+## 构建环境要求
 
-```powershell
-cargo build --manifest-path core/Cargo.toml --release
-# 产物: core\target\release\xiaoxiong_core.dll 与 xiaoxiong_core.dll.lib
-# 头文件: core\include\xiaoxiong.h
-```
+* Rust（`x86_64-pc-windows-msvc` 目标）
+* Visual Studio 2022（含「使用 C++ 的桌面开发」与 Windows SDK）
+* CMake 3.20+
 
-后续建议：
-- TSF DLL 同时编译 `x64` 与 `x86` 两个版本（供 32 位老程序兼容）。
-- 独立 UI 进程只需 `x64` 一份，统一管理词库、设置界面与候选框渲染。
-
-## 4. 实现状态（v1，进程内 TSF DLL）
-
-已实现单 DLL 进程内版本（未拆独立 UI 进程，架构取舍见下）：
-
-- `src/TextService.cpp`：ITfTextInputProcessor + ITfKeyEventSink + composition 管理，
-  按键映射到核心 C-ABI（字母/数字选词/空格/回车/Esc/退格/`-` `=` 与 PgUp/PgDn 翻页/
-  方向键选词/Shift 单击切换中英/联想数字选词/中文标点由核心映射）。
-- `src/CandidateWindow.cpp`：自绘候选窗，高亮当前候选，显示页码；联想模式显示 associations。
-- `src/JsonState.cpp`：手写 JSON 解析器（无第三方依赖），解析核心状态。
-- `src/dllmain.cpp`：COM 类工厂 + 注册/注销（CLSID {60784724-18E6-42B0-BEAF-58268A3EA1DC}，
-  Profile {291E3A15-336F-47B2-A408-DF6ACDD71CD4}，语言 0x0804）。
-- 词库：DLL 同目录 `full.tsv` 存在则自动加载；用户词库 `%APPDATA%\XiaoXiongPinyin\user.tsv`。
-- 隐私：无网络代码、无输入日志。
-
-构建与安装（Windows，x64）：
+## 构建与安装
 
 ```bat
-build.bat          :: cargo 构建核心 + CMake 编译 XiaoXiongPinyin.dll
-install.bat        :: 管理员运行：拷到 %ProgramFiles%\XiaoXiongPinyin 并 regsvr32
-uninstall.bat      :: 管理员运行：注销并删除
+cd platforms\windows
+build.bat
 ```
 
-已知限制（v1）：仅 x64（32 位程序里不可用）；候选窗为固定字号；
-未拆独立 UI 进程（UWP/AppContainer 下候选窗与词库读写可能受限）。
+构建完成后，右键以管理员身份运行 `install.bat`：
+
+- 复制 `XiaoXiongServer.exe`、`XiaoXiongPinyin.dll`、`XiaoXiongPinyin32.dll` 与 `full.tsv` 到 `%ProgramFiles%\XiaoXiongPinyin`；
+- 注册 64 位与 32 位 TSF COM 组件；
+- 配置开机自启并立即启动 `XiaoXiongServer.exe`。
+
+随后在 `设置 → 时间和语言 → 语言和区域 → 中文 → 键盘` 中添加「小熊拼音」即可使用。
+
+卸载请右键以管理员身份运行 `uninstall.bat`（会先优雅退出 `XiaoXiongServer.exe`，保留 `%APPDATA%\XiaoXiongPinyin\user.tsv` 用户词库）。
+
+## 常用操作与注册表配置
+
+- **中英切换**：单击 `Shift` 或点击任务栏「中 / 英」图标
+- **全拼 / 小熊双拼切换**：`Ctrl + Shift + D`，或右键点击候选窗 / 任务栏「中 / 英」图标
+- **候选翻页**：`-` / `=`、`PageUp` / `PageDown`，或在候选窗上滚动鼠标滚轮
+
+高级配置项位于 `HKCU\Software\XiaoXiongPinyin`（修改后重启 `XiaoXiongServer.exe` 生效）：
+
+| 值名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `ShuangpinScheme` | `REG_DWORD` | `0` = 全拼，`1` = 小熊双拼 |
+| `FuzzyFlags` | `REG_DWORD` | `0x000`–`0x7FF`（`zh/z, ch/c, sh/s, an/ang, en/eng, in/ing, ian/iang, uan/uang, n/l, f/h, r/l`） |
+| `PageSize` | `REG_DWORD` | `1`–`9` |

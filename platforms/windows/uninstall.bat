@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-rem Uninstall XiaoXiong Pinyin TSF IME (x64 + x86, Run as Administrator)
+rem Uninstall XiaoXiong Pinyin TSF IME (Run as Administrator)
 setlocal
 
 net session >nul 2>&1
@@ -11,6 +11,14 @@ if errorlevel 1 (
 )
 
 set DEST=%ProgramFiles%\XiaoXiongPinyin
+
+echo ==^> 优雅退出 XiaoXiongServer.exe...
+taskkill /im XiaoXiongServer.exe >nul 2>&1
+timeout /t 1 /nobreak >nul
+taskkill /f /im XiaoXiongServer.exe >nul 2>&1
+
+echo ==^> 移除开机自启项...
+reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v "XiaoXiongPinyinServer" /f >nul 2>&1
 
 echo ==^> 注销 TSF 输入法...
 if exist "%DEST%\XiaoXiongPinyin.dll" (

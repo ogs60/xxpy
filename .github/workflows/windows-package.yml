@@ -15,33 +15,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust (x64 + x86)
+      - name: Install Rust (x64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc
 
-      - name: Build Rust core (x64 + x86 staticlib + static CRT)
+      - name: Build Rust core (x64 staticlib + static CRT)
         shell: pwsh
         run: |
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
           Remove-Item -Force core/target/x86_64-pc-windows-msvc/release/xiaoxiong_core.* -ErrorAction SilentlyContinue
-          Remove-Item -Force core/target/i686-pc-windows-msvc/release/xiaoxiong_core.* -ErrorAction SilentlyContinue
           cargo rustc --release --target x86_64-pc-windows-msvc --manifest-path core/Cargo.toml --lib --crate-type staticlib
-          cargo rustc --release --target i686-pc-windows-msvc --manifest-path core/Cargo.toml --lib --crate-type staticlib
 
-      - name: Build TSF shells (x64 + x86)
+      - name: Build XiaoXiongServer (x64) & thin TSF DLLs (x64 + x86)
         run: |
-          cmake -S platforms/windows -B platforms/windows/build-x64 -A x64
+          cmake -S platforms/windows -B platforms/windows/build-x64 -A x64 -DXX_BUILD_SERVER=ON
           cmake --build platforms/windows/build-x64 --config Release
-          cmake -S platforms/windows -B platforms/windows/build-x86 -A Win32
+          cmake -S platforms/windows -B platforms/windows/build-x86 -A Win32 -DXX_BUILD_SERVER=OFF
           cmake --build platforms/windows/build-x86 --config Release
 
-      - name: Verify x64 & x86 DLLs have no external Rust/VC runtime DLL dependencies
+      - name: Verify binaries have no external Rust/VC runtime DLL dependencies
         shell: pwsh
         run: |
           python -c @"
           import struct, pathlib, sys
           for path_str in [
+              'platforms/windows/build-x64/Release/XiaoXiongServer.exe',
               'platforms/windows/build-x64/Release/XiaoXiongPinyin.dll',
               'platforms/windows/build-x86/Release/XiaoXiongPinyin.dll',
           ]:
@@ -101,6 +100,7 @@ jobs:
           $version = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "dev" }
           $stage = "XiaoXiongPinyin-$version-windows"
           New-Item -ItemType Directory $stage | Out-Null
+          Copy-Item platforms/windows/build-x64/Release/XiaoXiongServer.exe "$stage/XiaoXiongServer.exe"
           Copy-Item platforms/windows/build-x64/Release/XiaoXiongPinyin.dll "$stage/XiaoXiongPinyin.dll"
           Copy-Item platforms/windows/build-x86/Release/XiaoXiongPinyin.dll "$stage/XiaoXiongPinyin32.dll"
           Copy-Item platforms/windows/install.bat $stage/

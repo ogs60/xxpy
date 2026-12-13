@@ -1,22 +1,11 @@
 #pragma once
 #include "Globals.h"
 #include "JsonState.h"
-#include "CandidateWindow.h"
 #include "LangBarButton.h"
+#include "PipeClient.h"
 #include <functional>
-#include <memory>
-#include <mutex>
 
-typedef struct PinyinEngine XxEngine; // 与 core/include/xiaoxiong.h 一致
-
-struct AsyncEngineLoad {
-    std::mutex mu;
-    XxEngine* fullEngine = nullptr;
-    bool ready = false;
-    bool cancelled = false;
-};
-
-class CTextService : public ITfTextInputProcessor,
+class CTextService : public ITfTextInputProcessorEx,
                      public ITfKeyEventSink,
                      public ITfCompositionSink,
                      public ITfThreadMgrEventSink,
@@ -35,6 +24,9 @@ public:
     // ITfTextInputProcessor
     STDMETHODIMP Activate(ITfThreadMgr* ptm, TfClientId tid) override;
     STDMETHODIMP Deactivate() override;
+
+    // ITfTextInputProcessorEx
+    STDMETHODIMP ActivateEx(ITfThreadMgr* ptm, TfClientId tid, DWORD dwFlags) override;
 
     // ITfKeyEventSink
     STDMETHODIMP OnSetFocus(BOOL fForeground) override;
@@ -72,23 +64,23 @@ private:
         return state_.preedit.empty() && !state_.associations.empty();
     }
 
-    // 把 VK 映射成核心按键；返回 false 表示不处理（透传）。
-    bool MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint) const;
-    bool PredictEaten(WPARAM wParam) const;
+    // 隐藏消息窗口（接收 XiaoXiongServer.exe 的 WM_XX_CAND_* 鼠标回调）
+    void CreateNotifyWindow();
+    void DestroyNotifyWindow();
+    static LRESULT CALLBACK NotifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+    bool MapKey(WPARAM wParam, uint32_t& keyKind, uint32_t& codepoint);
+    bool PredictEaten(WPARAM wParam);
     bool DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint);
-    bool ApplyEngineJson(ITfContext* pic, char* json);
+    bool ApplyEngineJson(ITfContext* pic, const std::string& json);
     void OnCandidateClicked(int index);
     void OnCandidateWheel(bool nextPage);
     void ToggleChineseMode(ITfContext* pic);
     void SetChineseModeExternal(bool chineseMode);
     void CycleShuangpinScheme(ITfContext* pic);
-    void LoadUserSettings();
-    void ApplyEngineSettings(XxEngine* target) const;
-    void SaveShuangpinSetting() const;
     void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
-    void InitEngine();
-    void MaybeSwapFullEngine();
+    void EnsureServerConnected();
     void SetActiveContext(ITfContext* pic);
     void UnadviseTextLayoutSink();
     void CleanupStaleComposition();
@@ -115,6 +107,7 @@ private:
     LONG refCount_ = 1;
     ITfThreadMgr* threadMgr_ = nullptr;
     TfClientId clientId_ = 0; // TF_CLIENTID_NULL
+    DWORD activateFlags_ = 0;
     DWORD threadMgrSinkCookie_ = TF_INVALID_COOKIE;
     ITfContext* textLayoutSinkContext_ = nullptr;
     DWORD textLayoutSinkCookie_ = TF_INVALID_COOKIE;
@@ -124,26 +117,19 @@ private:
     CLangBarItemButton* langBarBtn_ = nullptr;
     bool syncingCompartment_ = false;
 
+    HWND notifyHwnd_ = nullptr;
     ITfComposition* composition_ = nullptr;
     ITfContext* activeContext_ = nullptr;
-    XxEngine* engine_ = nullptr;
-    std::shared_ptr<AsyncEngineLoad> asyncLoad_;
+    PipeClient pipe_;
     EngineState state_;
-    CandidateWindow candWnd_;
 
-    // Shift 单击切换中英：在 OnTestKeyDown/OnTestKeyUp 中统一跟踪，兼容所有 TSF 宿主
+    // Shift 单击切换中英：在 OnTestKeyDown/OnTestKeyUp 中统一跟踪
     bool shiftDown_ = false;
     bool shiftTapClean_ = false;
-    // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
+    // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）
     bool afterDigit_ = false;
     WPARAM lastTestVk_ = 0;
     LONG lastTestMsgTime_ = 0;
     bool hasLastTestKey_ = false;
-
-    // 注册表配置（HKCU\Software\XiaoXiongPinyin）
     uint32_t shuangpinScheme_ = 0;
-    bool hasFuzzyFlags_ = false;
-    uint32_t fuzzyFlags_ = 0;
-    bool hasPageSize_ = false;
-    uint32_t pageSize_ = 5;
 };
