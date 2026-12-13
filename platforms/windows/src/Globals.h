@@ -3,8 +3,16 @@
 #define NOMINMAX
 #include <windows.h>
 #include <msctf.h>
+#include <ctfutb.h>
 #include <string>
 #include <vector>
+
+#ifndef TF_CONVERSIONMODE_ALPHANUMERIC
+#define TF_CONVERSIONMODE_ALPHANUMERIC 0x0000
+#endif
+#ifndef TF_CONVERSIONMODE_NATIVE
+#define TF_CONVERSIONMODE_NATIVE 0x0001
+#endif
 
 // 小熊拼音 Windows TSF 外壳
 // CLSID: {60784724-18E6-42B0-BEAF-58268A3EA1DC}
@@ -18,6 +26,10 @@ static const GUID GUID_XiaoXiongProfile =
 // Composition preedit display attribute GUID: {7E8C3B9D-4F12-4A9E-9B61-2C4D5E8F1A3B}
 static const GUID GUID_XiaoXiongInputAttribute =
 { 0x7e8c3b9d, 0x4f12, 0x4a9e, { 0x9b, 0x61, 0x2c, 0x4d, 0x5e, 0x8f, 0x1a, 0x3b } };
+
+// Win10/Win11 任务栏原生「中 / 英」模式按钮标准 GUID (同 GUID_LBI_INPUTMODE)
+static const GUID GUID_XiaoXiongInputModeItem =
+{ 0x2c77a81e, 0x41cc, 0x4178, { 0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6 } };
 
 static const WCHAR kServiceName[] = L"小熊拼音";
 static const LANGID kLangId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED); // 0x0804

@@ -2,6 +2,7 @@
 #include "Globals.h"
 #include "JsonState.h"
 #include "CandidateWindow.h"
+#include "LangBarButton.h"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -20,7 +21,8 @@ class CTextService : public ITfTextInputProcessor,
                      public ITfCompositionSink,
                      public ITfThreadMgrEventSink,
                      public ITfDisplayAttributeProvider,
-                     public ITfTextLayoutSink {
+                     public ITfTextLayoutSink,
+                     public ITfCompartmentEventSink {
 public:
     CTextService();
     ~CTextService();
@@ -61,6 +63,9 @@ public:
     STDMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lcode,
                                 ITfContextView* pView) override;
 
+    // ITfCompartmentEventSink
+    STDMETHODIMP OnChange(REFGUID rguid) override;
+
 private:
     bool Composing() const { return !state_.preedit.empty(); }
     bool AssocShowing() const {
@@ -73,8 +78,12 @@ private:
     bool DispatchKey(ITfContext* pic, uint32_t keyKind, uint32_t codepoint);
     bool ApplyEngineJson(ITfContext* pic, char* json);
     void OnCandidateClicked(int index);
+    void OnCandidateWheel(bool nextPage);
+    void ToggleChineseMode(ITfContext* pic);
+    void SetChineseModeExternal(bool chineseMode);
     void CycleShuangpinScheme(ITfContext* pic);
-    void LoadShuangpinSetting();
+    void LoadUserSettings();
+    void ApplyEngineSettings(XxEngine* target) const;
     void SaveShuangpinSetting() const;
     void DismissAssociations();
     void ApplyState(ITfContext* pic, const EngineState& st);
@@ -84,10 +93,20 @@ private:
     void UnadviseTextLayoutSink();
     void CleanupStaleComposition();
 
+    // Language Bar & TSF Compartment 同步
+    void InitLangBar();
+    void UninitLangBar();
+    void InitCompartments();
+    void UninitCompartments();
+    void SyncCompartmentsFromMode(bool chineseMode);
+    bool ReadCompartmentInt(REFGUID rguid, LONG& outVal) const;
+    void WriteCompartmentInt(REFGUID rguid, LONG val);
+
     HRESULT RequestEdit(ITfContext* pic, bool write,
                         std::function<HRESULT(TfEditCookie)> fn);
     HRESULT StartComposition(ITfContext* pic, TfEditCookie ec);
-    HRESULT SetCompositionText(ITfContext* pic, TfEditCookie ec, const std::wstring& text);
+    HRESULT SetCompositionText(ITfContext* pic, TfEditCookie ec,
+                               const std::wstring& text, bool applyDisplayAttr = true);
     HRESULT EndComposition(ITfContext* pic, TfEditCookie ec, const std::wstring& finalText);
     HRESULT InsertText(ITfContext* pic, TfEditCookie ec, const std::wstring& text);
     bool TryGetTextAnchor(ITfContext* pic, TfEditCookie ec, POINT& pt) const;
@@ -99,16 +118,20 @@ private:
     DWORD threadMgrSinkCookie_ = TF_INVALID_COOKIE;
     ITfContext* textLayoutSinkContext_ = nullptr;
     DWORD textLayoutSinkCookie_ = TF_INVALID_COOKIE;
+    DWORD openCloseSinkCookie_ = TF_INVALID_COOKIE;
+    DWORD convModeSinkCookie_ = TF_INVALID_COOKIE;
     TfGuidAtom displayAttrAtom_ = TF_INVALID_GUIDATOM;
+    CLangBarItemButton* langBarBtn_ = nullptr;
+    bool syncingCompartment_ = false;
 
     ITfComposition* composition_ = nullptr;
-    ITfContext* activeContext_ = nullptr; // 供候选窗鼠标点击与布局监听获取当前编辑上下文
+    ITfContext* activeContext_ = nullptr;
     XxEngine* engine_ = nullptr;
     std::shared_ptr<AsyncEngineLoad> asyncLoad_;
     EngineState state_;
     CandidateWindow candWnd_;
 
-    // Shift 单击切换中英：记录按下时是否“干净”（无其他键参与）。
+    // Shift 单击切换中英：在 OnTestKeyDown/OnTestKeyUp 中统一跟踪，兼容所有 TSF 宿主
     bool shiftDown_ = false;
     bool shiftTapClean_ = false;
     // 空缓冲下紧邻上一按键是否为透传阿拉伯数字（用于数字后智能半角 '.' / ':'）。
@@ -116,6 +139,11 @@ private:
     WPARAM lastTestVk_ = 0;
     LONG lastTestMsgTime_ = 0;
     bool hasLastTestKey_ = false;
-    // 当前输入方案（0=全拼, 1=小熊双拼）。
+
+    // 注册表配置（HKCU\Software\XiaoXiongPinyin）
     uint32_t shuangpinScheme_ = 0;
+    bool hasFuzzyFlags_ = false;
+    uint32_t fuzzyFlags_ = 0;
+    bool hasPageSize_ = false;
+    uint32_t pageSize_ = 5;
 };

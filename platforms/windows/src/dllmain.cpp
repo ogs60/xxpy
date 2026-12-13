@@ -18,6 +18,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID) {
 class CClassFactory : public IClassFactory {
 public:
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_INVALIDARG;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IClassFactory)) {
             *ppv = this; AddRef(); return S_OK;
         }
@@ -90,6 +91,13 @@ static HRESULT RegisterComServer() {
     return r == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(r);
 }
 
+static const GUID kCategories[] = {
+    GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+};
+
 static HRESULT RegisterProfile() {
     ITfInputProcessorProfileMgr* mgr = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
@@ -106,12 +114,6 @@ static HRESULT RegisterProfile() {
     mgr->Release();
     if (FAILED(hr)) return hr;
 
-    // Declare as a keyboard TIP with Win10 Immersive/UWP and systray support.
-    static const GUID kCategories[] = {
-        GUID_TFCAT_TIP_KEYBOARD,
-        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    };
     ITfCategoryMgr* catMgr = nullptr;
     hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
                           IID_ITfCategoryMgr, (void**)&catMgr);
@@ -138,14 +140,8 @@ STDAPI DllUnregisterServer() {
         mgr->UnregisterProfile(CLSID_XiaoXiongIME, kLangId, GUID_XiaoXiongProfile, 0);
         mgr->Release();
     }
-    static const GUID kCategories[] = {
-        GUID_TFCAT_TIP_KEYBOARD,
-        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    };
     ITfCategoryMgr* catMgr = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr,
-                                   CLSCTX_INPROC_SERVER,
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfCategoryMgr, (void**)&catMgr))) {
         for (const GUID& cat : kCategories) {
             catMgr->UnregisterCategory(CLSID_XiaoXiongIME, cat, CLSID_XiaoXiongIME);

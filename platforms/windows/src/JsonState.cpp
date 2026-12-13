@@ -1,6 +1,7 @@
 #include "JsonState.h"
 #include "Globals.h"
 #include <cstdlib>
+#include <cstring>
 
 // 极简 JSON 解析器：只够解析核心状态 JSON（对象/数组/字符串/数字/布尔/null）。
 namespace {
