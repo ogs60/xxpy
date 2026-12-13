@@ -98,7 +98,6 @@ public:
 
     void Shutdown() {
         running_.store(false);
-        // 触发一次空连接唤醒阻塞在 ConnectNamedPipe 的线程
         std::wstring pipeName = BuildIpcPipeName();
         HANDLE h = CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE,
                                0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -218,7 +217,6 @@ private:
 
     void MaybeSwapFullEngineLocked(const SessionContext* activeCtx) {
         if (!pendingFullEngine_ || !engine_) return;
-        // 仅在空闲时切换，避免打断当前预编辑
         if (char* stJson = xx_engine_state_json(engine_)) {
             EngineState st;
             bool parsed = ParseEngineState(stJson, st);
@@ -480,7 +478,6 @@ private:
                         std::string itemsJson((const char*)reqBuf.data() + sizeof(req) + req.headerBytes,
                                               req.itemsJsonBytes);
                         EngineState parsed;
-                        // 复用 ParseEngineState 解析 {"candidates":[...]}
                         std::string wrapped = "{\"candidates\":" + itemsJson + "}";
                         ParseEngineState(wrapped.c_str(), parsed);
 
@@ -570,9 +567,9 @@ private:
 
     void PipeAcceptLoop() {
         std::wstring pipeName = BuildIpcPipeName();
-        // 允许 SYSTEM / Admins / Owner / UWP AppContainer (S-1-15-2-1) / Restricted AppContainer (S-1-15-2-2) + Low Integrity
+        // 允许 SYSTEM / Admins / Owner / 普通桌面用户 (IU, AU) / UWP AppContainer (AC, S-1-15-2-2) + Low Integrity
         static const WCHAR kSddl[] =
-            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
 
         PSECURITY_DESCRIPTOR sd = nullptr;
         SECURITY_ATTRIBUTES sa = {};
@@ -681,15 +678,13 @@ private:
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_hInst = hInst;
-    // 启用 Per-Monitor DPI 感知（兼容 Win10+）
     if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
-        using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+        using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
         if (auto fn = (SetDpiCtxFn)GetProcAddress(user32, "SetProcessDpiAwarenessContext")) {
-            fn((HANDLE)(LONG_PTR)-4); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
     }
 
-    // 单实例互斥（按当前 Windows 会话隔离）
     std::wstring mutexName = BuildServerMutexName();
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
     if (!hMutex || GetLastError() == ERROR_ALREADY_EXISTS) {

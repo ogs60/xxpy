@@ -119,9 +119,9 @@ if exist "%DEST%\XiaoXiongPinyin32.dll" (
 
 for %%F in ("%DEST%\XiaoXiongServer.exe") do echo 已安装 Server : %%~tF  大小: %%~zF 字节
 
-echo ==^> 配置开机自启并启动后台服务 XiaoXiongServer.exe...
+echo ==^> 配置开机自启并以普通用户权限启动 XiaoXiongServer.exe...
 reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v "XiaoXiongPinyinServer" /t REG_SZ /d "\"%DEST%\XiaoXiongServer.exe\"" /f >nul
-start "" "%DEST%\XiaoXiongServer.exe"
+explorer.exe "%DEST%\XiaoXiongServer.exe"
 
 echo.
 if "%NEED_RESTART%"=="1" (
