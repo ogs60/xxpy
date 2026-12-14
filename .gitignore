@@ -10,6 +10,7 @@ platforms/macos/build/
 .DS_Store
 
 # Android
+*.keystore
 platforms/android/.gradle/
 platforms/android/local.properties
 platforms/android/app/build/
@@ -17,8 +18,12 @@ platforms/android/app/src/main/jniLibs/
 platforms/android/app/src/main/cpp/libs/
 platforms/android/app/src/main/assets/full.tsv
 
+# Release build output (根目录打包产物)
+build/
+
 # Windows
 platforms/windows/build/
+platforms/windows/build-smoke/
 platforms/windows/out/
 *.pdb
 *.ilk

@@ -2,6 +2,7 @@
 
 pub mod dict;
 pub mod engine;
+pub(crate) mod engine_helpers;
 pub mod ffi;
 pub mod pinyin;
 

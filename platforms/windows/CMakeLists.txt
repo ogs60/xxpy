@@ -17,6 +17,9 @@ endif()
 add_library(XiaoXiongPinyin SHARED
     src/dllmain.cpp
     src/TextService.cpp
+    src/TextServiceComposition.cpp
+    src/TextServiceKeys.cpp
+    src/TextServiceHelpers.cpp
     src/LangBarButton.cpp
     src/JsonState.cpp
     src/PipeClient.cpp
