@@ -7,6 +7,7 @@
 #   bash scripts/smoke_test.sh --macos        # 只跑 macOS 外壳构建（需 Darwin）
 #   bash scripts/smoke_test.sh --android      # 只跑 Android 构建（需 cargo-ndk + NDK + gradle，缺一则 SKIP）
 #   bash scripts/smoke_test.sh --windows      # 只跑 Windows 构建（需 Windows + MSVC，缺一则 SKIP）
+#   bash scripts/smoke_test.sh --ubuntu       # 只跑 Ubuntu/Fcitx5 构建（需 Linux + cargo + cmake + libfcitx5core-dev，缺一则 SKIP）
 #   bash scripts/smoke_test.sh --static       # 只跑静态检查（任意平台可跑）
 #
 # 退出码：存在 FAIL 时为 1；SKIP 不影响退出码。
@@ -19,24 +20,26 @@ CORE_DIR="$ROOT_DIR/core"
 MACOS_DIR="$ROOT_DIR/platforms/macos"
 ANDROID_DIR="$ROOT_DIR/platforms/android"
 WINDOWS_DIR="$ROOT_DIR/platforms/windows"
+UBUNTU_DIR="$ROOT_DIR/platforms/ubuntu"
 
 PASS_N=0; FAIL_N=0; SKIP_N=0
 pass() { PASS_N=$((PASS_N+1)); echo "  PASS  $1"; }
 fail() { FAIL_N=$((FAIL_N+1)); echo "  FAIL  $1"; }
 skip() { SKIP_N=$((SKIP_N+1)); echo "  SKIP  $1（$2）"; }
 
-WANT_CORE=1; WANT_MACOS=1; WANT_ANDROID=1; WANT_WINDOWS=1; WANT_STATIC=1
+WANT_CORE=1; WANT_MACOS=1; WANT_ANDROID=1; WANT_WINDOWS=1; WANT_UBUNTU=1; WANT_STATIC=1
 if [ $# -gt 0 ]; then
-  WANT_CORE=0; WANT_MACOS=0; WANT_ANDROID=0; WANT_WINDOWS=0; WANT_STATIC=0
+  WANT_CORE=0; WANT_MACOS=0; WANT_ANDROID=0; WANT_WINDOWS=0; WANT_UBUNTU=0; WANT_STATIC=0
   for a in "$@"; do
     case "$a" in
       --core) WANT_CORE=1 ;;
       --macos) WANT_MACOS=1 ;;
       --android) WANT_ANDROID=1 ;;
       --windows) WANT_WINDOWS=1 ;;
+      --ubuntu) WANT_UBUNTU=1 ;;
       --static) WANT_STATIC=1 ;;
-      -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-      *) echo "未知参数: $a（支持 --core --macos --android --windows --static）" >&2; exit 2 ;;
+      -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+      *) echo "未知参数: $a（支持 --core --macos --android --windows --ubuntu --static）" >&2; exit 2 ;;
     esac
   done
 fi
@@ -81,6 +84,22 @@ run_static() {
            "app/src/main/java/com/xiaoxiong/inputmethod/pinyin/XiaoXiongIMEService.kt"; do
     [ -f "$ANDROID_DIR/$f" ] && pass "android: $f 存在" || fail "android: $f 缺失"
   done
+  # Ubuntu：src 下每个 .cpp 都必须登记在 CMakeLists，避免漏加源文件
+  missing=0
+  for f in "$UBUNTU_DIR"/src/*.cpp; do
+    b="$(basename "$f")"
+    if ! grep -q "src/$b" "$UBUNTU_DIR/CMakeLists.txt"; then
+      echo "  FAIL  ubuntu: $b 未登记在 CMakeLists.txt"; missing=1
+    fi
+  done
+  [ "$missing" -eq 0 ] && pass "ubuntu: CMakeLists 覆盖 src/*.cpp 全部源文件"
+  for f in conf/xiaoxiong.addon.conf conf/xiaoxiong.inputmethod.conf \
+           tests/LogicTest.cpp build.sh install.sh uninstall.sh README.md; do
+    [ -f "$UBUNTU_DIR/$f" ] && pass "ubuntu: $f 存在" || fail "ubuntu: $f 缺失"
+  done
+  if grep -q "libxiaoxiong" "$UBUNTU_DIR/conf/xiaoxiong.addon.conf" 2>/dev/null; then
+    pass "ubuntu: addon 注册指向 libxiaoxiong"
+  else fail "ubuntu: addon 注册缺少 libxiaoxiong"; fi
   # 核心词库
   [ -s "$CORE_DIR/dicts/starter.tsv" ] && pass "core: 内置 starter.tsv 非空" || fail "core: starter.tsv 缺失或为空"
 }
@@ -153,11 +172,30 @@ run_windows() {
   fi
 }
 
+# ---------------- Ubuntu (Fcitx5) 外壳 ----------------
+run_ubuntu() {
+  echo "== Ubuntu 外壳构建 =="
+  if [ "$(uname -s)" != "Linux" ]; then skip "ubuntu build" "非 Linux 平台（在 Ubuntu 上重跑本脚本）"; return; fi
+  local missing=""
+  [ -n "$CARGO" ] || missing="$missing cargo"
+  command -v cmake >/dev/null 2>&1 || missing="$missing cmake"
+  { [ -f /usr/include/Fcitx5/Core/fcitx/inputmethodengine.h ] || [ -f /usr/include/fcitx/inputmethodengine.h ]; } || missing="$missing libfcitx5core-dev"
+  if [ -n "$missing" ]; then skip "ubuntu build" "缺:$missing（安装：sudo apt install cargo cmake libfcitx5core-dev）"; return; fi
+  if ! bash "$UBUNTU_DIR/build.sh" > /tmp/xiaoxiong-ubuntu-smoke.log 2>&1; then
+    fail "ubuntu: build.sh（日志 /tmp/xiaoxiong-ubuntu-smoke.log）"; tail -n 15 /tmp/xiaoxiong-ubuntu-smoke.log; return
+  fi
+  pass "ubuntu: build.sh（含逻辑测试）"
+  [ -f "$UBUNTU_DIR/build/libxiaoxiong.so" ] && pass "ubuntu: libxiaoxiong.so 已生成" || fail "ubuntu: libxiaoxiong.so 缺失"
+  [ -f "$UBUNTU_DIR/build/stage/share/fcitx5/addon/xiaoxiong.conf" ] && pass "ubuntu: stage 含 addon 注册" || fail "ubuntu: stage 缺 addon 注册"
+  [ -f "$UBUNTU_DIR/build/stage/share/fcitx5/inputmethod/xiaoxiong.conf" ] && pass "ubuntu: stage 含输入法注册" || fail "ubuntu: stage 缺输入法注册"
+}
+
 [ "$WANT_STATIC" -eq 1 ] && run_static
 [ "$WANT_CORE" -eq 1 ] && run_core
 [ "$WANT_MACOS" -eq 1 ] && run_macos
 [ "$WANT_ANDROID" -eq 1 ] && run_android
 [ "$WANT_WINDOWS" -eq 1 ] && run_windows
+[ "$WANT_UBUNTU" -eq 1 ] && run_ubuntu
 
 echo "== 结果：PASS=$PASS_N FAIL=$FAIL_N SKIP=$SKIP_N =="
 [ "$FAIL_N" -eq 0 ]

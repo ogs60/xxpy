@@ -1,4 +1,4 @@
-//! C-ABI 导出接口，供 macOS (Swift)、Android (JNI) 与 Windows 10 (TSF C++) 统一调用
+//! C-ABI 导出接口，供 macOS (Swift)、Android (JNI)、Windows 10 (TSF C++) 与 Ubuntu (Fcitx5 C++) 统一调用
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;

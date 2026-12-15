@@ -21,6 +21,9 @@ platforms/android/app/src/main/assets/full.tsv
 # Release build output (根目录打包产物)
 build/
 
+# Ubuntu (Fcitx5)
+platforms/ubuntu/build/
+
 # Windows
 platforms/windows/build/
 platforms/windows/build-smoke/

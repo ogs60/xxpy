@@ -2,13 +2,14 @@
 
 ## 1. 为什么采用「Rust 内核 + 原生外壳」
 
-Windows 10、macOS 和 Android 的系统输入法机制完全不同，不存在跨三端通用的 UI 或系统输入法钩子框架：
+Windows 10、macOS、Android 和 Ubuntu 的系统输入法机制完全不同，不存在跨平台通用的 UI 或系统输入法钩子框架：
 
 | 平台 | 系统输入法框架 | 外壳语言 | 核心交互方式 | 关键注意点 |
 | :--- | :--- | :--- | :--- | :--- |
 | **macOS** | InputMethodKit (`IMKInputController`) | Swift / AppKit | `.app` Bundle 驻留 `~/Library/Input Methods` | 候选窗必须使用不抢焦点的 `NSPanel` (`nonactivatingPanel`) |
 | **Android** | `InputMethodService` | Kotlin | JNI 调用 `.so` (`aarch64`/`armv7`/`x86_64`) | 需自绘软键盘并处理多指触摸防误触、键盘高度与光标兼容 |
 | **Windows 10** | TSF (Text Services Framework) | C++ / Win32 | In-process COM DLL 注入宿主进程 + IPC UI | 宿主含 UWP 沙箱，DLL 需极简防崩溃，候选窗由独立进程绘制 |
+| **Ubuntu** | Fcitx5 Addon (`InputMethodEngine`) | C++ | `libxiaoxiong.so` 插件直连 Rust 静态库，候选窗走 classicui | `.so` 必须装到 Fcitx5 系统 addon 目录；Ubuntu 默认框架是 IBus，需先 `im-config -n fcitx5` |
 
 因此，将**拼音解析、词库检索、组词算法、用户词频、状态机**全部下沉到 Rust `core`，通过标准 C-ABI (`core/include/xiaoxiong.h`) 对外暴露，是维护成本最低、安全性最高的方案。
 
@@ -58,10 +59,17 @@ Windows 10、macOS 和 Android 的系统输入法机制完全不同，不存在�
 2. **独立服务/UI 进程**：
    - 持有 `xiaoxiong_core.dll` 实例，接收来自 TSF DLL 的按键事件并返回预编辑串、上屏文本；同时使用 DirectWrite / Win32 Layered Window 渲染高 DPI 候选窗。
 
+### 3.4 Ubuntu (`platforms/ubuntu`)
+1. 使用 `cargo build --release --lib` 生成 `libxiaoxiong_core.a`，CMake 链接 Fcitx5::Core 生成插件 `libxiaoxiong.so`（前缀固定 `/usr`，保证 `FCITX_INSTALL_*` 指向 Fcitx5 实际搜索的系统目录）。
+2. `XiaoXiongEngine : fcitx::InputMethodEngine` 持有单个共享核心实例（内置词库启动 + 后台线程异步加载 `full.tsv`，空闲时替换，与 macOS EngineService 同模式）；`keyEvent` 先用 `xx_engine_will_consume_key` 预判、消费后用 `xx_engine_process_key` 的状态 JSON 刷新 `InputPanel` 的 preedit/clientPreedit 与自定义 `CandidateList`（当前页词条，翻页/移位回核心走 PAGE_DOWN/SELECT_NEXT 后重填，UI 滚轮不绕过核心页码）。
+3. 按键约定与三端一致：Shift 单击切中英、Ctrl+Shift+D 切双拼、CapsLock 与 Ctrl/Alt 透传；`KeyMap.h` 为纯映射逻辑并有单测（`tests/LogicTest.cpp`）。
+4. 注册文件：`conf/xiaoxiong.addon.conf`（Addon，OnDemand）与 `conf/xiaoxiong.inputmethod.conf`（输入法条目，LangCode=zh_CN），系统级装到 `/usr/share/fcitx5/{addon,inputmethod}/`，用户级（`install.sh --user`）装到 `~/.local/share/fcitx5/` 且插件 Library 写绝对路径。
+
 ---
 
 ## 4. 下一步演进重点
 
 1. **词库紧凑化**：`full.tsv` 已由脚本从 `rime-ice` 生成并接入三端；后续可转为二进制紧凑格式，进一步压缩内存与加载时间。
 2. **双拼与模糊音**：模糊音已实现；双拼目前仅全拼与小熊双拼（搜狗键位），如需小鹤/自然码/微软方案，在 `pinyin.rs` 增加音节映射表即可。
-3. **跨端词库同步**：基于用户词频增量日志（Append-only JSONL / CRDT），通过 WebDAV 或云存储实现 Win10 / macOS / Android 三端自造词同步（尚未实现）。
+3. **跨端词库同步**：基于用户词频增量日志（Append-only JSONL / CRDT），通过 WebDAV 或云存储实现 Win10 / macOS / Android / Ubuntu 四端自造词同步（尚未实现）。
+4. **Ubuntu 分发**：为 Fcitx5 插件增加 `.deb` 打包与 GitHub Actions 构建流水线（参照 android/windows 的 package workflow）。
