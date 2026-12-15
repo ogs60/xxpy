@@ -9,6 +9,7 @@
 #include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
 #include <fcitx/text.h>
 
 #include "KeyMap.h"
@@ -31,11 +32,10 @@ std::string dataDir() {
 }
 
 std::string displayText(const CandidateItem& item) {
-    // Fcitx5 候选窗只展示 text()，没有独立的 annotation 字段，
-    // 把注音拼在词后（与核心浮窗的「词 + 小字拼音」一致）。
-    if (item.annotation.empty() || item.annotation == item.text)
-        return item.text;
-    return item.text + " " + item.annotation;
+    // 候选格只显示词本身（与搜狗一致）：核心的 annotation 多为分类标签
+    // （英文/联想/计算结果/拆字说明等），拼在词后会把格子撑长、看起来很乱。
+    // 多音字注音同理不在候选格展示，靠词频排序区分。
+    return item.text;
 }
 
 std::string pageLabel(int pageIndex) {
@@ -166,7 +166,8 @@ private:
 
 // ------------------------- XiaoXiongEngine -------------------------
 
-XiaoXiongEngine::XiaoXiongEngine(fcitx::AddonManager*) {
+XiaoXiongEngine::XiaoXiongEngine(fcitx::AddonManager* manager)
+    : manager_(manager) {
     // 进程内共享单个核心实例，先用内置词库毫秒级启动（避免切换输入法超时），
     // 后台线程异步加载完整词库，空闲时在 keyEvent 开头无缝替换（与 macOS 一致）。
     engine_ = xx_engine_new_empty();
@@ -275,11 +276,93 @@ bool XiaoXiongEngine::willConsume(uint32_t keyKind, uint32_t codepoint) {
 
 void XiaoXiongEngine::ensureActiveContext(fcitx::InputContext* ic) {
     if (!ic || ic == activeIc_) return;
+    // 焦点切换：旧框的自绘候选窗必须先收起，否则会悬在原地。
+    hideOwnWindow();
     // 焦点切到另一个输入框：丢弃旧框未上屏的组词（单引擎模型，与 Windows 一致）。
     if (engine_) xx_engine_reset(engine_);
     activeIc_ = ic;
     pendingShift_ = false;
     hasLastState_ = false;
+}
+
+bool XiaoXiongEngine::ensureOwnWindow() {
+    if (ownWindowTried_) return ownWindowOk_;
+    ownWindowTried_ = true;
+    if (!manager_ || !manager_->instance()) return false;
+    ownWindowOk_ =
+        candidateWindow_.init(&manager_->instance()->eventLoop());
+    if (!ownWindowOk_) return false;
+    // 鼠标点选/滚轮翻页：命中后回到面板现行候选列表（与数字选词同一路径）。
+    candidateWindow_.setCallbacks(
+        [this](int index) {
+            auto* ic = shownIc_.get();
+            if (!ic) return;
+            auto list = ic->inputPanel().candidateList();
+            if (list && index >= 0 && index < list->size())
+                list->candidate(index).select(ic);
+        },
+        [this](bool next) {
+            auto* ic = shownIc_.get();
+            if (!ic) return;
+            auto list = ic->inputPanel().candidateList();
+            auto* pageable = list ? list->toPageable() : nullptr;
+            if (!pageable) return;
+            if (next)
+                pageable->next();
+            else
+                pageable->prev();
+            showOwnWindow(ic); // stepCandidateList 已重填列表，立即重绘
+        });
+    return true;
+}
+
+void XiaoXiongEngine::hideOwnWindow() {
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr, "[xxpy] hideOwnWindow visible=%d\n",
+                     candidateWindow_.visible() ? 1 : 0);
+    }
+    candidateWindow_.hide();
+    shownIc_.unwatch();
+}
+
+void XiaoXiongEngine::showOwnWindow(fcitx::InputContext* ic) {
+    if (!ic || !ensureOwnWindow()) return;
+    auto& panel = ic->inputPanel();
+    auto list = panel.candidateList();
+    if (panel.empty() || !list || list->empty()) {
+        hideOwnWindow();
+        return;
+    }
+    CandidateWindow::State state;
+    state.preedit = panel.preedit().toString();
+    state.highlighted = list->cursorIndex();
+    if (auto* pageable = list->toPageable()) {
+        state.hasPrev = pageable->hasPrev();
+        state.hasNext = pageable->hasNext();
+    }
+    state.items.reserve(static_cast<size_t>(list->size()));
+    for (int i = 0; i < list->size(); ++i) {
+        state.items.push_back(CandidateWindow::Item{
+            list->label(i).toString(), list->candidate(i).text().toString()});
+    }
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr, "[xxpy] showOwnWindow items=%zu preedit='%s'\n",
+                     state.items.size(), state.preedit.c_str());
+    }
+    shownIc_ = ic->watch();
+    const auto rect = ic->cursorRect();
+    const double factor = candidateWindow_.rootFactorFor(
+        std::string(ic->frontendName()), ic->scaleFactor(), rect.left(),
+        rect.top());
+    const CursorGeom logical{rect.left(), rect.top(), rect.width(),
+                             rect.height()};
+    // 渲染缩放与位置系数独立：XIM 前端位置系数为 1（矩形已是根坐标），
+    // 但字号仍须乘显示缩放，否则窗口在物理根上显得太小。
+    const double renderScale = candidateWindow_.renderScaleFor(
+        std::string(ic->frontendName()), ic->scaleFactor(), rect.left(),
+        rect.top());
+    candidateWindow_.show(state, PhysicalFromLogical(logical, factor),
+                          renderScale);
 }
 
 void XiaoXiongEngine::maybeSwapFullEngine() {
@@ -317,6 +400,7 @@ void XiaoXiongEngine::reloadConfig() {
 
 void XiaoXiongEngine::clearContext(fcitx::InputContext* ic) {
     if (!ic) return;
+    hideOwnWindow();
     auto& panel = ic->inputPanel();
     panel.reset();
     ic->updatePreedit();
@@ -344,12 +428,27 @@ void XiaoXiongEngine::applyStateToContext(fcitx::InputContext* ic,
             this, state.candidates, XiaoXiongCandidateWord::Kind::Candidate,
             state.page, state.totalPages, state.highlightedIndex));
     } else if (!state.associations.empty()) {
-        panel.setAuxUp(fcitx::Text("联想 · 按1-5选词"));
+        // 联想态不加顶部说明行（搜狗式干净候选行，数字标签已说明选词方式）。
         panel.setCandidateList(std::make_unique<XiaoXiongCandidateList>(
             this, state.associations,
             XiaoXiongCandidateWord::Kind::Association, 0, 1, -1));
     }
 
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr,
+                     "[xxpy] applyState preedit='%s' candidates=%zu assoc=%zu own=%d\n",
+                     state.preedit.c_str(), state.candidates.size(),
+                     state.associations.size(), ensureOwnWindow() ? 1 : 0);
+    }
+    // 空面板时 Fcitx 可能不再触发自定义回调，自绘窗直接同步收起。
+    if (state.preedit.empty() && state.associations.empty())
+        hideOwnWindow();
+    // 自绘候选窗接管面板显示（classicui 不再绘制本 IC 的候选窗）；
+    // 初始化失败时不设回调，保持 classicui 原有渲染回退。
+    if (ensureOwnWindow()) {
+        panel.setCustomInputPanelCallback(
+            [this](fcitx::InputContext* ic) { showOwnWindow(ic); });
+    }
     ic->updatePreedit();
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
@@ -430,6 +529,11 @@ void XiaoXiongEngine::keyEvent(const fcitx::InputMethodEntry&,
                                fcitx::KeyEvent& keyEvent) {
     auto* ic = keyEvent.inputContext();
     if (!ic || !engine_) return;
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr, "[xxpy] keyEvent sym=%lu release=%d\n",
+                     static_cast<unsigned long>(keyEvent.key().sym()),
+                     keyEvent.isRelease() ? 1 : 0);
+    }
     ensureActiveContext(ic);
     maybeSwapFullEngine();
 

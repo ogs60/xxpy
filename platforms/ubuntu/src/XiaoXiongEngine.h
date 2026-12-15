@@ -7,9 +7,11 @@
 #include <vector>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/option.h>
+#include <fcitx-utils/trackableobject.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/inputmethodengine.h>
 
+#include "CandidateWindow.h"
 #include "JsonState.h"
 
 extern "C" {
@@ -84,12 +86,21 @@ private:
     void ensureActiveContext(fcitx::InputContext* ic);
     void maybeSwapFullEngine();
     void cycleShuangpin(fcitx::InputContext* ic);
+    // 自绘候选窗（见 CandidateWindow）：初始化失败时回退 classicui。
+    bool ensureOwnWindow();
+    void showOwnWindow(fcitx::InputContext* ic);
+    void hideOwnWindow();
 
     fcitx::XiaoXiongConfig config_;
     XxEngine* engine_ = nullptr;
     std::atomic<XxEngine*> pendingFullEngine_{nullptr};
     std::thread fullDictThread_;
     fcitx::InputContext* activeIc_ = nullptr;
+    fcitx::AddonManager* manager_ = nullptr;
+    CandidateWindow candidateWindow_;
+    bool ownWindowTried_ = false;
+    bool ownWindowOk_ = false;
+    fcitx::TrackableObjectReference<fcitx::InputContext> shownIc_;
     bool chineseModeCache_ = true;
     // Shift 单击切换中英的状态机（与 macOS pendingShiftTap / Windows shiftTapClean 同语义）
     bool pendingShift_ = false;

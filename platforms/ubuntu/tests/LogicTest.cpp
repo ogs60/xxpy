@@ -1,13 +1,16 @@
-// Ubuntu 外壳纯逻辑测试：KeyMap 按键映射 + JsonState 状态解析。
+// Ubuntu 外壳纯逻辑测试：KeyMap 按键映射 + JsonState 状态解析 +
+// CandidateWindow 纯几何（缩放换算与窗口钳制）。
 // 不依赖 Fcitx5 运行时与 Rust 库本体，在任意 Linux 上可独立编译运行
-// （见 ../build.sh）；smoke_test.sh 的静态检查也会覆盖本文件。
+//（见 ../build.sh）；smoke_test.sh 的静态检查也会覆盖本文件。
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 
 #include <fcitx-utils/keysym.h>
 
+#include "CandidateWindow.h"
 #include "JsonState.h"
 #include "KeyMap.h"
 
@@ -73,6 +76,53 @@ void testKeyMap() {
           "keymap: Ctrl+Shift+D 判定");
 }
 
+void testCandidateGeometry() {
+    using namespace xiaoxiong_ubuntu;
+    auto near = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+
+    // 100% 缩放：根尺寸等于逻辑尺寸，系数 1。
+    check(near(RootScaleFactor(1920, 1080, 1920, 1080), 1.0),
+          "geom: 100% 系数为 1");
+    // 200% 原生缩放：物理 3840x2160，逻辑 1920x1080，系数 2。
+    check(near(RootScaleFactor(3840, 2160, 1920, 1080), 2.0),
+          "geom: 200% 系数为 2");
+    // 175% 分数缩放：逻辑宽 3840/1.75≈2194。
+    check(std::fabs(RootScaleFactor(3840, 2160, 2194, 1234) - 1.75) < 0.01,
+          "geom: 175% 系数约为 1.75");
+    // XWayland 拉伸模式：根尺寸即逻辑尺寸（1920），系数回 1。
+    check(near(RootScaleFactor(1920, 1080, 1920, 1080), 1.0),
+          "geom: 拉伸模式系数为 1");
+    // 尺寸缺失回退 1；异常大值钳制。
+    check(near(RootScaleFactor(0, 0, 1920, 1080), 1.0),
+          "geom: 根尺寸缺失回退 1");
+    check(near(RootScaleFactor(1920, 1080, 0, 0), 1.0),
+          "geom: 逻辑尺寸缺失回退 1");
+    check(near(RootScaleFactor(76800, 43200, 1920, 1080), 8.0),
+          "geom: 系数钳制上限 8");
+
+    // 截图场景：逻辑光标 (660, 990) 在 200% 下应落到物理 (1320, 1980)，
+    // 而不是 classicui 停在的逻辑原值 (660, 990)。
+    auto phys = PhysicalFromLogical(CursorGeom{660, 990, 8, 20}, 2.0);
+    check(phys.x == 1320 && phys.y == 1980 && phys.w == 16 && phys.h == 40,
+          "geom: 200% 光标换算到物理坐标");
+    auto ident = PhysicalFromLogical(CursorGeom{660, 990, 8, 20}, 1.0);
+    check(ident.x == 660 && ident.y == 990, "geom: 系数 1 时原样");
+    auto zeroH = PhysicalFromLogical(CursorGeom{10, 10, 0, 0}, 2.0);
+    check(zeroH.w == 0 && zeroH.h == 0, "geom: 空矩形宽高保持 0");
+
+    // 窗口位置：默认光标下方，横向钳制，底部空间不足翻到上方。
+    const ScreenRect screen{0, 0, 1920, 1080};
+    int x = 0, y = 0;
+    ClampWindowPos(x, y, 300, 60, screen, 100, 200, 20);
+    check(x == 100 && y == 220, "geom: 窗口放光标下方");
+    ClampWindowPos(x, y, 300, 60, screen, 1800, 200, 20);
+    check(x == 1620 && y == 220, "geom: 右沿溢出时左移");
+    ClampWindowPos(x, y, 300, 60, screen, 100, 1050, 20);
+    check(x == 100 && y == 990, "geom: 底部放不下翻到上方");
+    ClampWindowPos(x, y, 4000, 60, screen, 100, 200, 20);
+    check(x == 0, "geom: 窗口超宽时钳到左沿");
+}
+
 void testJsonState() {
     // 核心 InputState 的真实序列化样例（字段顺序与 ffi.rs serialize_state_json 一致）。
     const char* json =
@@ -125,6 +175,7 @@ void testJsonState() {
 
 int main() {
     testKeyMap();
+    testCandidateGeometry();
     testJsonState();
     std::printf("== logic_test: %s (failures=%d) ==\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_failures);

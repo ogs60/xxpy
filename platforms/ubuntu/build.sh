@@ -17,9 +17,17 @@ command -v cargo >/dev/null 2>&1 || missing="$missing cargo(rustc)"
 command -v cmake >/dev/null 2>&1 || missing="$missing cmake"
 if [ -n "$missing" ]; then
   echo "错误：未找到:$missing" >&2
-  echo "Ubuntu 下一键安装依赖：sudo apt install build-essential cmake cargo rustc libfcitx5core-dev fcitx5 fcitx5-configtool" >&2
+  echo "Ubuntu 下一键安装依赖：sudo apt install build-essential cmake cargo rustc libfcitx5core-dev fcitx5 fcitx5-configtool libxcb1-dev libxcb-randr0-dev libcairo2-dev libpango1.0-dev libwayland-dev" >&2
   exit 1
 fi
+
+# 自绘候选窗依赖头文件检查（xcb/cairo/pango/wayland-client）。
+for pkg in xcb xcb-randr cairo pangocairo wayland-client; do
+  if ! pkg-config --exists "$pkg" 2>/dev/null; then
+    echo "警告：未找到 pkg-config 包 $pkg，cmake 将报错。请先安装：sudo apt install libxcb1-dev libxcb-randr0-dev libcairo2-dev libpango1.0-dev libwayland-dev" >&2
+    break
+  fi
+done
 
 # Fcitx5 开发头文件检查（libfcitx5core-dev）。cmake 的 find_package 会给出更精确的错误。
 if [ ! -f /usr/include/Fcitx5/Core/fcitx/inputmethodengine.h ] \
@@ -57,6 +65,8 @@ cp "$BUILD_DIR/libxiaoxiong.so" "$STAGE_DIR/lib/fcitx5/"
 cp "$UBUNTU_DIR/conf/xiaoxiong.addon.conf" "$STAGE_DIR/share/fcitx5/addon/xiaoxiong.conf"
 cp "$UBUNTU_DIR/conf/xiaoxiong.inputmethod.conf" "$STAGE_DIR/share/fcitx5/inputmethod/xiaoxiong.conf"
 cp "$UBUNTU_DIR/conf/fcitx-xiaoxiong.svg" "$STAGE_DIR/share/icons/hicolor/scalable/apps/"
+mkdir -p "$STAGE_DIR/share/fcitx5/themes/xiaoxiong-sogou"
+cp "$UBUNTU_DIR/themes/xiaoxiong-sogou/theme.conf" "$STAGE_DIR/share/fcitx5/themes/xiaoxiong-sogou/"
 if [ -f "$CORE_DIR/dicts/full.tsv" ]; then
   cp "$CORE_DIR/dicts/full.tsv" "$STAGE_DIR/share/xiaoxiong/"
 else

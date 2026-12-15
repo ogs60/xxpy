@@ -13,8 +13,11 @@ Android 三端共用同一引擎。与其它端相同，拼音引擎全程本地
 ## 一、安装依赖
 
 ```bash
-sudo apt install build-essential cmake cargo rustc libfcitx5core-dev fcitx5 fcitx5-configtool
+sudo apt install build-essential cmake cargo rustc libfcitx5core-dev fcitx5 fcitx5-configtool \
+  libxcb1-dev libxcb-randr0-dev libcairo2-dev libpango1.0-dev libwayland-dev
 ```
+
+后五个包供插件自绘候选窗使用（XCB 窗口 + cairo/pango 渲染 + Wayland 输出查询）。
 
 ## 二、构建
 
@@ -52,6 +55,14 @@ im-config -n fcitx5
 ```
 
 重新登录后打开「Fcitx5 配置」→「输入法」→ 添加「小熊拼音」并移到首位。
+
+候选窗由插件自绘（XCB 窗口，`src/CandidateWindow.cpp`，仿搜狗浅色样式：
+白底、红色高亮格）；classicui 主题仍影响托盘图标与菜单。打开「Fcitx5
+配置」→「外观设置」→「候选窗口主题」选「小熊搜狗风」
+（`xiaoxiong-sogou`，随包安装在 `/usr/share/fcitx5/themes/xiaoxiong-sogou`）；
+也可改 `~/.config/fcitx5/conf/classicui.conf` 的 `Theme=xiaoxiong-sogou`
+后重启 `fcitx5 -r`。候选格只显示词语本身、不拼拼音标签，与搜狗排版一致。
+Fcitx5 classicui 不支持圆角和阴影，做不到搜狗原生皮肤的全部效果。
 在 GNOME 设置 → 键盘 → 输入源里也能看到它（前提是默认框架已切到 Fcitx5）。
 
 ## 五、使用与配置
@@ -88,12 +99,14 @@ platforms/ubuntu/
 ├── build.sh                # 构建核心 + 插件 + 跑逻辑测试 + 组装 stage/
 ├── install.sh              # 系统级（默认）/ 用户级（--user）安装
 ├── uninstall.sh            # 对应卸载（--purge 删除用户词频）
+├── themes/xiaoxiong-sogou/theme.conf  # 仿搜狗浅色候选窗主题
 ├── conf/
 │   ├── xiaoxiong.addon.conf           # Fcitx5 Addon 注册
 │   ├── xiaoxiong.inputmethod.conf     # 输入法条目注册
 │   └── fcitx-xiaoxiong.svg            # 图标
 ├── src/
-│   ├── XiaoXiongEngine.{h,cpp}   # Fcitx5 引擎外壳：按键分发、候选窗、异步词库
+│   ├── XiaoXiongEngine.{h,cpp}   # Fcitx5 引擎外壳：按键分发、候选窗回调、异步词库
+│   ├── CandidateWindow.{h,cpp}   # 自绘候选窗：XCB 窗口 + 位置换算 + Wayland 输出查询
 │   ├── KeyMap.h                  # Fcitx5 按键 → 核心按键纯映射（可单测）
 │   └── JsonState.{h,cpp}         # 核心状态 JSON 解析（UTF-8）
 └── tests/LogicTest.cpp           # KeyMap + JsonState 纯逻辑测试
@@ -103,8 +116,15 @@ platforms/ubuntu/
 
 - 单引擎共享模型：所有输入框共用一个核心实例，切换焦点会丢弃未上屏的组词
   （与 macOS/Windows 端一致）。
-- 候选窗由 Fcitx5 的 classicui 插件渲染，需保留默认启用 classicui；
-  切换到只走 kimpanel 的环境时候选可能不显示。
-- 暂无 `.deb` 包与 CI 流水线；如需分发可用 `cmake --install build` 的
-  产物自行打 deb（注意插件 `.so` 必须落在 Fcitx5 的系统 addon 目录，
-  构建时已通过 `-DCMAKE_INSTALL_PREFIX=/usr` 保证）。
+- 候选窗由插件自绘（XCB override-redirect 窗口经 InputPanel 自定义
+  回调显示），位置按“逻辑坐标 ×（X11 根尺寸 ÷ Wayland 逻辑总尺寸）”
+  换算，Wayland 分数/200% 缩放下也能落到光标处；XCB 连接失败（如纯
+  Wayland 无 XWayland）时自动回退 classicui 渲染。已知限制：多显示器
+  混合缩放时用同一系数近似；无 XWayland 的纯 Wayland 会话走回退路径。
+- 候选格支持鼠标：点击选词、滚轮翻页、悬停高亮，与键选共用引擎路径。
+- `.deb` 打包用 `./package_deb.sh [版本号]`（默认 `0.1.0`）：经
+  `DESTDIR` + `cmake --install` 按标准多架构布局（插件落在
+  `/usr/lib/<arch>/fcitx5`）组装，依赖用 `dpkg-shlibdeps` 计算，
+  产物在仓库根 `build/xiaoxiong-pinyin_<版本>_<架构>.deb`。
+  Ubuntu 26.04 的 Fcitx5 头文件需要 C++20，`CMakeLists.txt` 已设为
+  C++20（24.04 亦可编译）。暂无 CI 流水线。

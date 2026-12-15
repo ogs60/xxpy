@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(XiaoXiongPinyinFcitx5 CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Fcitx5 5.1 起（Ubuntu 24.04 自带 5.1.x）；低版本 API 不完整，故要求 5.1。
@@ -37,15 +37,23 @@ else()
     set(XX_PKGDATADIR "/usr/share/fcitx5")
 endif()
 
+# 自绘候选窗依赖：XCB 窗口 + cairo/pango 渲染 + Wayland 输出查询。
+# 缺失时 CMake 明确报错（安装命令见 README）。
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(XX_CANDIDATE_WINDOW REQUIRED
+    IMPORTED_TARGET xcb xcb-randr cairo pangocairo wayland-client)
+
 add_library(xiaoxiong SHARED
     src/XiaoXiongEngine.cpp
-    src/JsonState.cpp)
+    src/JsonState.cpp
+    src/CandidateWindow.cpp)
 
 target_include_directories(xiaoxiong PRIVATE src "${CORE_DIR}/include")
 target_compile_definitions(xiaoxiong PRIVATE
     XIAOXIONG_PKGDATADIR="${XX_PKGDATADIR}")
 target_link_libraries(xiaoxiong PRIVATE
     Fcitx5::Core
+    PkgConfig::XX_CANDIDATE_WINDOW
     "${XX_CORE_LIB}"
     pthread dl m)
 target_compile_options(xiaoxiong PRIVATE -Wall -Wextra)
@@ -84,6 +92,9 @@ install(FILES conf/xiaoxiong.inputmethod.conf
     RENAME xiaoxiong.conf)
 install(FILES conf/fcitx-xiaoxiong.svg
     DESTINATION "share/icons/hicolor/scalable/apps")
+# 仿搜狗浅色候选窗主题（在 Fcitx5 外观设置里选 XiaoXiong Sogou 启用）。
+install(DIRECTORY themes/xiaoxiong-sogou
+    DESTINATION "${XX_FCITX_DATADIR}/themes")
 if(EXISTS "${CORE_DIR}/dicts/full.tsv")
     install(FILES "${CORE_DIR}/dicts/full.tsv"
         DESTINATION "share/xiaoxiong")
