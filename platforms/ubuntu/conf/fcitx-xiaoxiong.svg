@@ -1,9 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#f59e0b"/>
-  <circle cx="18" cy="16" r="8" fill="#f59e0b"/>
-  <circle cx="46" cy="16" r="8" fill="#f59e0b"/>
-  <circle cx="18" cy="16" r="4" fill="#92400e"/>
-  <circle cx="46" cy="16" r="4" fill="#92400e"/>
-  <text x="32" y="47" font-size="34" font-weight="bold" fill="#ffffff"
-        text-anchor="middle" font-family="sans-serif">熊</text>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="12.5"
+        fill="#2b303b" stroke="#515a6d" stroke-width="1.5"/>
+  <!-- 白色小熊耳朵与头部 -->
+  <circle cx="16.4" cy="17.25" r="8.4" fill="#fffcf6"/>
+  <circle cx="47.6" cy="17.25" r="8.4" fill="#fffcf6"/>
+  <ellipse cx="32" cy="35.0" rx="23.2" ry="19.8" fill="#fffcf6"/>
+  <!-- 粉色内耳 -->
+  <circle cx="16.4" cy="17.4" r="4.15" fill="#f4a6b6"/>
+  <circle cx="47.6" cy="17.4" r="4.15" fill="#f4a6b6"/>
+  <!-- 弯弯眉毛 -->
+  <path d="M 16.2 28.8 Q 20.6 20.6 25.0 28.4"
+        fill="none" stroke="#242936" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M 39.0 28.4 Q 43.4 20.6 47.8 28.8"
+        fill="none" stroke="#242936" stroke-width="2.1" stroke-linecap="round"/>
+  <!-- 圆眼睛 -->
+  <circle cx="21.0" cy="36.4" r="3.45" fill="#242936"/>
+  <circle cx="43.0" cy="36.4" r="3.45" fill="#242936"/>
+  <!-- 腮红 -->
+  <ellipse cx="16.9" cy="41.8" rx="4.1" ry="2.4" fill="#fabdc8"/>
+  <ellipse cx="47.1" cy="41.8" rx="4.1" ry="2.4" fill="#fabdc8"/>
+  <!-- ω 微笑嘴 -->
+  <path d="M 24.2 41.6 Q 28.1 47.2 32.0 42.0 Q 35.9 47.2 39.8 41.6"
+        fill="none" stroke="#242936" stroke-width="2.2"
+        stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
