@@ -11,6 +11,7 @@ platforms/macos/build/
 
 # Android
 *.keystore
+!platforms/android/app/debug.keystore
 platforms/android/.gradle/
 platforms/android/local.properties
 platforms/android/app/build/
