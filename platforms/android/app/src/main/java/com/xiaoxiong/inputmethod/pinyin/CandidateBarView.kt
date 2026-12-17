@@ -9,26 +9,21 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 键盘顶部候选栏（固定 48dp 单行布局，彻底消除打字时屏幕上下跳动）：
+ * 键盘顶部候选栏（空闲时自动隐藏不占高度，组词/联想态固定 48dp 单行布局）：
  * - 组词态：左侧固定可点击拼音胶囊（点击清空） + 右侧横向候选词 + 展开按钮
  * - 联想态：「联想」标签 + 横向联想词
- * - 空闲态：品牌标识 + 中英双色切换徽章 + 语音 + 收起
+ * - 空闲态：隐藏（GONE），减少对宿主应用输入框的遮挡
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
 
     var onCandidateClick: ((Int) -> Unit)? = null
     var onAssociationClick: ((Int) -> Unit)? = null
     var onToggleExpand: (() -> Unit)? = null
-    var onToggleMode: (() -> Unit)? = null
-    var onCycleScheme: (() -> Unit)? = null
     var onClearInput: (() -> Unit)? = null
-    var onHideKeyboard: (() -> Unit)? = null
-    var onVoiceClick: (() -> Unit)? = null
 
     private val preeditPill: TextView
     private val scrollView: HorizontalScrollView
@@ -98,7 +93,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, 1))
     }
 
-    fun render(state: EngineState, expanded: Boolean, shuangpinScheme: Int = ShuangpinSchemes.FULL) {
+    fun render(state: EngineState, expanded: Boolean) {
         stripLayout.removeAllViews()
         scrollView.scrollTo(0, 0)
 
@@ -110,6 +105,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         }
 
         if (state.candidates.isNotEmpty()) {
+            visibility = VISIBLE
             expandBtn.visibility = if (state.candidates.size > 4) VISIBLE else GONE
             expandBtn.text = if (expanded) "⌃" else "⌄"
             state.candidates.forEachIndexed { idx, cand ->
@@ -130,6 +126,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         expandBtn.visibility = GONE
 
         if (state.associations.isNotEmpty()) {
+            visibility = VISIBLE
             val tag = TextView(context).apply {
                 text = "联想"
                 setTextColor(Color.parseColor("#6B7280"))
@@ -150,87 +147,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             return
         }
 
-        // 空闲态工具栏：品牌名 + 双色中英切换徽章 + 全拼/双拼快捷切换 + 语音 + 收起键盘
-        val brand = TextView(context).apply {
-            text = "🐻"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding(dp(4), dp(4), dp(6), dp(4))
-        }
-        val modeBtn = makeModeChip(state.chineseMode) {
-            onToggleMode?.invoke()
-        }
-        val schemeBtn = makeChip(
-            text = ShuangpinSchemes.shortName(shuangpinScheme),
-            highlighted = shuangpinScheme != ShuangpinSchemes.FULL,
-            subtle = shuangpinScheme == ShuangpinSchemes.FULL
-        ) {
-            onCycleScheme?.invoke()
-        }.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        }
-        val voiceBtn = makeIconChip(
-            iconRes = R.drawable.ic_mic,
-            description = "语音输入"
-        ) {
-            onVoiceClick?.invoke()
-        }
-        val hideBtn = makeChip(
-            text = "收起",
-            highlighted = false,
-            subtle = true
-        ) {
-            onHideKeyboard?.invoke()
-        }.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        }
-        stripLayout.addView(brand)
-        stripLayout.addView(modeBtn)
-        stripLayout.addView(schemeBtn)
-        stripLayout.addView(voiceBtn)
-        stripLayout.addView(hideBtn)
-    }
-
-    private fun makeModeChip(chineseMode: Boolean, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
-            text = if (chineseMode) "拼音 · 中" else "English · 英"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(if (chineseMode) "#2563EB" else "#15803D"))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor(if (chineseMode) "#DBEAFE" else "#DCFCE7"))
-            }
-            setPadding(dp(11), dp(5), dp(11), dp(5))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeIconChip(
-        iconRes: Int,
-        description: String,
-        onClick: () -> Unit
-    ): LinearLayout {
-        return LinearLayout(context).apply {
-            gravity = Gravity.CENTER
-            contentDescription = description
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#E5E7EB"))
-            }
-            setPadding(dp(11), dp(5), dp(11), dp(5))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            }
-            val icon = ImageView(context).apply {
-                setImageResource(iconRes)
-                setColorFilter(Color.parseColor("#374151"))
-            }
-            addView(icon, LayoutParams(dp(18), dp(18)))
-            setOnClickListener { onClick() }
-        }
+        // 空闲态隐藏顶栏，不占用高度、不遮挡宿主应用输入框
+        visibility = if (state.preedit.isNotEmpty()) VISIBLE else GONE
     }
 
     private fun makeChip(

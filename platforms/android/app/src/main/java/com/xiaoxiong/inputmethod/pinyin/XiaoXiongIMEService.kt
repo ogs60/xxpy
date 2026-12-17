@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -20,6 +21,7 @@ import android.widget.TextView
  */
 class XiaoXiongIMEService : InputMethodService() {
 
+    private lateinit var rootView: LinearLayout
     private lateinit var candidateBar: CandidateBarView
     private lateinit var keyboardView: KeyboardView
     private lateinit var expandOverlay: ScrollView
@@ -36,7 +38,7 @@ class XiaoXiongIMEService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val root = LinearLayout(this).apply {
+        rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#E6E9EF"))
         }
@@ -53,26 +55,10 @@ class XiaoXiongIMEService : InputMethodService() {
                 expanded = !expanded
                 refreshUi(EngineBridge.currentState())
             }
-            onToggleMode = {
-                voiceController.dismiss()
-                applyEngineState(EngineBridge.processKey(EngineKeys.TOGGLE_ENGLISH))
-            }
-            onCycleScheme = {
-                EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
-                refreshUi(EngineBridge.currentState())
-            }
             onClearInput = {
                 expanded = false
                 voiceController.dismiss()
                 applyEngineState(EngineBridge.processKey(EngineKeys.ESCAPE))
-            }
-            onHideKeyboard = {
-                voiceController.dismiss()
-                requestHideSelf(0)
-            }
-            onVoiceClick = {
-                expanded = false
-                voiceController.startVoiceInput()
             }
         }
 
@@ -80,6 +66,14 @@ class XiaoXiongIMEService : InputMethodService() {
 
         keyboardView = KeyboardView(this).apply {
             onKeyAction = { def -> handleVirtualKey(def) }
+            onSpaceLongPress = {
+                expanded = false
+                voiceController.startVoiceInput()
+            }
+            onModeLongPress = {
+                EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
+                refreshUi(EngineBridge.currentState())
+            }
         }
 
         voiceController = VoiceInputController(
@@ -132,14 +126,14 @@ class XiaoXiongIMEService : InputMethodService() {
             )
         )
 
-        root.addView(
+        rootView.addView(
             candidateBar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
-        root.addView(
+        rootView.addView(
             bodyFrame,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -149,7 +143,39 @@ class XiaoXiongIMEService : InputMethodService() {
 
         val st = EngineBridge.currentState()
         refreshUi(st)
-        return root
+        return rootView
+    }
+
+    override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        if (!isFullscreen) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        if (isFullscreenMode || !::rootView.isInitialized) return
+        val decorH = window?.window?.decorView?.height ?: 0
+        val top = if (rootView.visibility == View.VISIBLE) {
+            if (rootView.height > 0) {
+                val loc = IntArray(2)
+                rootView.getLocationInWindow(loc)
+                loc[1]
+            } else {
+                rootView.measure(
+                    View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
+                (decorH - rootView.measuredHeight).coerceAtLeast(0)
+            }
+        } else {
+            decorH
+        }
+        outInsets.contentTopInsets = top
+        outInsets.visibleTopInsets = top
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
+        outInsets.touchableRegion.setEmpty()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -183,8 +209,9 @@ class XiaoXiongIMEService : InputMethodService() {
         val st = EngineBridge.currentState()
         val scheme = EngineBridge.getShuangpinScheme(this)
         keyboardView.updateState(st.chineseMode, resolveEnterLabel(), forcedLayout, scheme)
-        candidateBar.render(st, expanded = false, shuangpinScheme = scheme)
+        candidateBar.render(st, expanded = false)
         expandOverlay.visibility = View.GONE
+        rootView.requestLayout()
         if (::voiceController.isInitialized) {
             voiceController.dismiss()
             val pendingVoiceText = VoiceBridgeState.consumePendingCommittedText()
@@ -300,8 +327,13 @@ class XiaoXiongIMEService : InputMethodService() {
 
     private fun refreshUi(state: EngineState) {
         if (!::candidateBar.isInitialized || !::keyboardView.isInitialized) return
+        val wasBarVisible = candidateBar.visibility == View.VISIBLE
         val scheme = EngineBridge.getShuangpinScheme(this)
-        candidateBar.render(state, expanded, scheme)
+        candidateBar.render(state, expanded)
+        val isBarVisible = candidateBar.visibility == View.VISIBLE
+        if (wasBarVisible != isBarVisible && ::rootView.isInitialized) {
+            rootView.requestLayout()
+        }
         keyboardView.updateState(state.chineseMode, resolveEnterLabel(), shuangpinScheme = scheme)
         renderExpandOverlay(state)
     }

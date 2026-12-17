@@ -53,6 +53,8 @@ class KeyboardView(context: Context) : View(context) {
     )
 
     var onKeyAction: ((KeyDef) -> Unit)? = null
+    var onSpaceLongPress: (() -> Unit)? = null
+    var onModeLongPress: (() -> Unit)? = null
 
     private var layoutMode = LayoutMode.PINYIN_26
     private var chineseMode = true
@@ -64,7 +66,11 @@ class KeyboardView(context: Context) : View(context) {
 
     private val keyBoxes = mutableListOf<KeyBox>()
     private val activePointers = mutableMapOf<Int, KeyBox>()
+    private val longPressRunnables = mutableMapOf<Int, Runnable>()
+    private val longPressConsumedPointers = mutableSetOf<Int>()
     private var previewBox: KeyBox? = null
+
+    private val micDrawable = context.getDrawable(R.drawable.ic_mic)?.mutate()
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
@@ -361,6 +367,20 @@ class KeyboardView(context: Context) : View(context) {
                 val hFm = subTextPaint.fontMetrics
                 val hintY = box.rect.top + box.rect.height() * 0.78f - (hFm.ascent + hFm.descent) / 2f
                 canvas.drawText(hint, box.rect.centerX(), hintY, subTextPaint)
+            } else if (box.def.action == KeyAction.SPACE && micDrawable != null) {
+                val iconSize = dp(15f).roundToInt()
+                val iconRight = (box.rect.right - dp(8f)).roundToInt()
+                val iconLeft = iconRight - iconSize
+                val iconTop = (box.rect.centerY() - iconSize / 2f).roundToInt()
+                micDrawable.setTint(
+                    if (layoutMode == LayoutMode.PINYIN_26 && !chineseMode) Color.parseColor("#15803D")
+                    else Color.parseColor("#6B7280")
+                )
+                micDrawable.setBounds(iconLeft, iconTop, iconRight, iconTop + iconSize)
+                micDrawable.draw(canvas)
+
+                val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(box.def.label, box.rect.centerX() - dp(4f), cy, paint)
             } else {
                 val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
                 canvas.drawText(box.def.label, box.rect.centerX(), cy, paint)
@@ -412,6 +432,8 @@ class KeyboardView(context: Context) : View(context) {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (box.def.action == KeyAction.BACKSPACE) {
                         startBackspaceRepeat()
+                    } else if (isLongPressKey(box.def.action)) {
+                        scheduleLongPress(pointerId, box)
                     }
                     invalidate()
                 }
@@ -423,6 +445,7 @@ class KeyboardView(context: Context) : View(context) {
                     val cur = activePointers[pid] ?: continue
                     val next = findKeyAt(event.getX(i), event.getY(i))
                     if (next != null && next != cur) {
+                        cancelLongPress(pid)
                         if (cur.def.action == KeyAction.BACKSPACE) {
                             stopBackspaceRepeat()
                         }
@@ -437,20 +460,24 @@ class KeyboardView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                cancelLongPress(pointerId)
                 stopBackspaceRepeat()
                 val box = activePointers.remove(pointerId)
                 if (previewBox == box) {
                     previewBox = null
                 }
-                if (box != null) {
+                val consumedByLongPress = longPressConsumedPointers.remove(pointerId)
+                if (box != null && !consumedByLongPress) {
                     triggerKey(box.def)
                 }
                 invalidate()
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                cancelAllLongPresses()
                 stopBackspaceRepeat()
                 activePointers.clear()
+                longPressConsumedPointers.clear()
                 previewBox = null
                 invalidate()
             }
@@ -547,6 +574,42 @@ class KeyboardView(context: Context) : View(context) {
                 val dy = (y - box.rect.centerY())
                 dx * dx + dy * dy
             }
+    }
+
+    private fun isLongPressKey(action: KeyAction): Boolean {
+        return (action == KeyAction.SPACE && onSpaceLongPress != null) ||
+            (action == KeyAction.MODE_TOGGLE && onModeLongPress != null)
+    }
+
+    private fun scheduleLongPress(pointerId: Int, box: KeyBox) {
+        cancelLongPress(pointerId)
+        val r = Runnable {
+            longPressRunnables.remove(pointerId)
+            val current = activePointers[pointerId] ?: return@Runnable
+            if (current.def.action != box.def.action) return@Runnable
+            longPressConsumedPointers.add(pointerId)
+            if (previewBox == current) {
+                previewBox = null
+            }
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            when (box.def.action) {
+                KeyAction.SPACE -> onSpaceLongPress?.invoke()
+                KeyAction.MODE_TOGGLE -> onModeLongPress?.invoke()
+                else -> Unit
+            }
+            invalidate()
+        }
+        longPressRunnables[pointerId] = r
+        handler.postDelayed(r, 420L)
+    }
+
+    private fun cancelLongPress(pointerId: Int) {
+        longPressRunnables.remove(pointerId)?.let { handler.removeCallbacks(it) }
+    }
+
+    private fun cancelAllLongPresses() {
+        longPressRunnables.values.forEach { handler.removeCallbacks(it) }
+        longPressRunnables.clear()
     }
 
     private fun startBackspaceRepeat() {

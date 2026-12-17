@@ -68,6 +68,8 @@ class CloudVoiceClient(
     private var echoCanceler: AcousticEchoCanceler? = null
     private var activeFocusRequest: Any? = null
     private var hasLegacyAudioFocus = false
+    private var mutedMusicStream = false
+    private var savedMusicVolume = -1
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { /* 仅用于规范申请/归还临时独占音频焦点 */ }
     private var firstSpeechByteOffset = -1
     private var lastSpeechByteOffset = 0
@@ -192,12 +194,21 @@ class CloudVoiceClient(
                     if (elapsedMs >= WARMUP_SKIP_MS) {
                         if (!hasDetectedSpeech && (ambientSamples < 4 || rawRms < ambientRms * 1.8f)) {
                             val blended = if (ambientSamples == 0) rawRms else ambientRms * 0.85f + rawRms * 0.15f
-                            ambientRms = max(0.002f, min(0.022f, blended))
+                            ambientRms = max(0.002f, min(0.25f, blended))
                             ambientSamples++
                         }
 
-                        val startThreshold = max(MIN_SPEECH_RMS, ambientRms * 2.5f)
-                        val activeThreshold = if (hasDetectedSpeech) startThreshold * 0.72f else startThreshold
+                        val startThreshold = max(MIN_SPEECH_RMS, max(ambientRms * 2.4f, ambientRms + 0.014f))
+                        val activeThreshold = if (hasDetectedSpeech) {
+                            max(ambientRms * 1.65f, startThreshold * 0.75f)
+                        } else {
+                            startThreshold
+                        }
+
+                        if (hasDetectedSpeech && rawRms < startThreshold) {
+                            val adapted = ambientRms * 0.92f + rawRms * 0.08f
+                            ambientRms = max(0.002f, min(0.25f, adapted))
+                        }
 
                         if (rawRms >= activeThreshold) {
                             if (consecutiveSpeechFrames == 0) {
@@ -253,6 +264,17 @@ class CloudVoiceClient(
                         break
                     }
                 } else if (read < 0) {
+                    if (isRecording) {
+                        isRecording = false
+                        mainHandler.post {
+                            stopRecordingOnly()
+                            callback.onError("录音中断，请重试")
+                        }
+                    }
+                    break
+                } else if (!hasDetectedSpeech && System.currentTimeMillis() - startTimeMs >= NO_SPEECH_TIMEOUT_MS) {
+                    isRecording = false
+                    mainHandler.post { callback.onNoSpeechTimeout() }
                     break
                 }
             }
@@ -491,6 +513,30 @@ class CloudVoiceClient(
                 )
                 hasLegacyAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             }
+
+            // 抖音等视频软件常忽略临时焦点而不暂停外放，录音期间临时静音媒体流并在结束时恢复
+            val alreadyMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
+            if (!alreadyMuted && !mutedMusicStream) {
+                val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
+                val adjustOk = runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                    true
+                }.getOrDefault(false)
+                val nowMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
+                if (!nowMuted && prevVol > 0) {
+                    val volZeroOk = runCatching {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                        true
+                    }.getOrDefault(false)
+                    if (volZeroOk) {
+                        savedMusicVolume = prevVol
+                        mutedMusicStream = true
+                    }
+                } else if (adjustOk && nowMuted) {
+                    savedMusicVolume = -1
+                    mutedMusicStream = true
+                }
+            }
         }
     }
 
@@ -498,11 +544,24 @@ class CloudVoiceClient(
         val am = audioManager ?: return
         val reqToAbandon: Any?
         val hadLegacy: Boolean
+        val shouldUnmuteMusic: Boolean
+        val restoreVolume: Int
         synchronized(lock) {
             reqToAbandon = activeFocusRequest
             activeFocusRequest = null
             hadLegacy = hasLegacyAudioFocus
             hasLegacyAudioFocus = false
+            shouldUnmuteMusic = mutedMusicStream
+            restoreVolume = savedMusicVolume
+            mutedMusicStream = false
+            savedMusicVolume = -1
+        }
+        if (shouldUnmuteMusic) {
+            if (restoreVolume > 0) {
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, restoreVolume, 0) }
+            } else {
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && reqToAbandon != null) {
             AudioFocusCompat26.abandon(am, reqToAbandon)
