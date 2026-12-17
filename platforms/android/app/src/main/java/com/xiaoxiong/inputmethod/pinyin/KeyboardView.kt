@@ -154,8 +154,8 @@ class KeyboardView(context: Context) : View(context) {
         chineseMode = chinese
         this.shuangpinScheme = shuangpinScheme
         if (modeChanged || (forceMode == LayoutMode.PINYIN_26 && !chineseMode && !capsLock)) {
-            // 切换到英文（或新打开英文输入框）默认首字母大写（Q W E R T Y），与中文小写拼音键盘形成一眼区分
-            shiftOn = !chineseMode
+            // 中文默认大写键帽（Q W E R T Y），英文默认小写（q w e r t y），点 Shift 再切大写
+            shiftOn = false
             capsLock = false
         }
         enterLabel = enterText
@@ -180,10 +180,12 @@ class KeyboardView(context: Context) : View(context) {
     private fun buildRows(): List<List<KeyDef>> {
         return when (layoutMode) {
             LayoutMode.PINYIN_26 -> {
-                val upper = !chineseMode && (shiftOn || capsLock)
+                val upperDisplay = chineseMode || shiftOn || capsLock
+                val upperCode = !chineseMode && (shiftOn || capsLock)
                 fun ch(c: Char): KeyDef {
-                    val out = if (upper) c.uppercaseChar() else c
-                    return KeyDef(out.toString(), KeyAction.CHAR, out)
+                    val labelChar = if (upperDisplay) c.uppercaseChar() else c
+                    val codeChar = if (upperCode) c.uppercaseChar() else c
+                    return KeyDef(labelChar.toString(), KeyAction.CHAR, codeChar)
                 }
 
                 val row1 = "qwertyuiop".map { ch(it) }
@@ -347,6 +349,7 @@ class KeyboardView(context: Context) : View(context) {
             paint.textSize = when {
                 box.def.label.length >= 4 -> sp(13f)
                 box.def.label.length >= 2 -> sp(15f)
+                box.def.label.length == 1 && box.def.label[0].isLowerCase() -> sp(19f)
                 else -> sp(20f)
             }
             val fm = paint.fontMetrics
