@@ -13,8 +13,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 键盘顶部候选栏（空闲时自动隐藏不占高度，组词/联想态固定 48dp 单行布局）：
- * - 组词态：左侧固定可点击拼音胶囊（点击清空） + 右侧横向候选词 + 展开按钮
+ * 键盘顶部候选栏（空闲时自动隐藏不占高度，组词/联想态保持紧凑布局）：
+ * - 组词态：顶部超细拼音行（点击直接上屏字母，右侧 ✕ 清空） + 下方全宽横向候选词 + 展开按钮
  * - 联想态：「联想」标签 + 横向联想词
  * - 空闲态：隐藏（GONE），减少对宿主应用输入框的遮挡
  */
@@ -23,9 +23,11 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     var onCandidateClick: ((Int) -> Unit)? = null
     var onAssociationClick: ((Int) -> Unit)? = null
     var onToggleExpand: (() -> Unit)? = null
+    var onCommitRawInput: (() -> Unit)? = null
     var onClearInput: (() -> Unit)? = null
 
-    private val preeditPill: TextView
+    private val preeditRow: LinearLayout
+    private val preeditText: TextView
     private val scrollView: HorizontalScrollView
     private val stripLayout: LinearLayout
     private val expandBtn: TextView
@@ -34,31 +36,44 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         orientation = VERTICAL
         setBackgroundColor(Color.parseColor("#F2F4F7"))
 
-        // 固定 48dp 单行主条（无论空闲、组词、联想均保持同一高度）
+        // 超细拼音预览行（不占用下方候选栏宽度；点拼音可直接转成英文上屏）
+        preeditRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(4), 0)
+            visibility = GONE
+        }
+
+        preeditText = TextView(context).apply {
+            setTextColor(Color.parseColor("#2563EB"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+            setOnClickListener { onCommitRawInput?.invoke() }
+        }
+
+        val clearBtn = TextView(context).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#6B7280"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            setOnClickListener { onClearInput?.invoke() }
+        }
+
+        preeditRow.addView(preeditText)
+        preeditRow.addView(clearBtn)
+        addView(preeditRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(20)))
+
+        // 42dp 全宽候选主条（首候选紧贴左侧展示，不被拼音胶囊挤占）
         val barRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), 0, dp(4), 0)
-        }
-
-        preeditPill = TextView(context).apply {
-            setTextColor(Color.parseColor("#2563EB"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.START
-            maxWidth = dp(116)
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#DBEAFE"))
-            }
-            setPadding(dp(9), dp(5), dp(9), dp(5))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(4)
-            }
-            visibility = GONE
-            setOnClickListener { onClearInput?.invoke() }
         }
 
         scrollView = HorizontalScrollView(context).apply {
@@ -68,7 +83,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         stripLayout = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(8), dp(4))
+            setPadding(dp(2), dp(2), dp(8), dp(2))
         }
         scrollView.addView(stripLayout)
 
@@ -77,15 +92,14 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(4), dp(12), dp(4))
             visibility = GONE
             setOnClickListener { onToggleExpand?.invoke() }
         }
 
-        barRow.addView(preeditPill)
         barRow.addView(scrollView)
         barRow.addView(expandBtn)
-        addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
+        addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
 
         val divider = View(context).apply {
             setBackgroundColor(Color.parseColor("#E2E6EC"))
@@ -98,10 +112,10 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         scrollView.scrollTo(0, 0)
 
         if (state.preedit.isNotEmpty()) {
-            preeditPill.visibility = VISIBLE
-            preeditPill.text = "${state.preedit} ✕"
+            preeditRow.visibility = VISIBLE
+            preeditText.text = state.preedit
         } else {
-            preeditPill.visibility = GONE
+            preeditRow.visibility = GONE
         }
 
         if (state.candidates.isNotEmpty()) {

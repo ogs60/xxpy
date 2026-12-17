@@ -224,7 +224,7 @@ impl Dictionary {
     /// 用户确认上屏或连续单字成词后，记入用户历史词库（同时更新全拼与简拼索引）
     pub fn boost_word(&mut self, word: &str, pinyin: &str, delta: u32) {
         let key = normalize_pinyin_key(pinyin);
-        if key.is_empty() || word.is_empty() {
+        if key.is_empty() || word.is_empty() || word.bytes().any(|b| b.is_ascii()) {
             return;
         }
         let mut syllable_count = 0usize;
@@ -279,6 +279,9 @@ impl Dictionary {
         }
         let mut parts = line.split('\t');
         let word = parts.next().map(str::trim).filter(|s| !s.is_empty())?;
+        if word.bytes().any(|b| b.is_ascii()) {
+            return None;
+        }
         let pinyin_raw = parts.next().map(str::trim).filter(|s| !s.is_empty())?;
         let key = normalize_pinyin_key(pinyin_raw);
         if key.is_empty() {

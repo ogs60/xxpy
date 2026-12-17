@@ -819,7 +819,7 @@ impl PinyinEngine {
                     (text, pinyins.join(" "))
                 };
 
-                if !final_pinyin.is_empty() {
+                if !final_pinyin.is_empty() && !final_text.bytes().any(|b| b.is_ascii()) {
                     self.association_count = 0;
                     self.record_committed_candidate(&final_text, &final_pinyin);
                 } else {
@@ -2340,6 +2340,23 @@ mod tests {
         let st_ai = type_str(&mut engine, "ai");
         assert_eq!(st_ai.candidates[0].text, "爱");
         assert!(st_ai.candidates.iter().any(|c| c.text == "AI"));
+    }
+
+    #[test]
+    fn skips_learning_ascii_polluted_typos() {
+        let mut dict = Dictionary::with_starter_dict();
+        dict.load_tsv_str("我\two\t2000000\n握\two\t100000\n");
+        dict.boost_word("我ii", "wo", 10);
+        let mut engine = PinyinEngine::with_dictionary(dict, EngineConfig::default());
+
+        // 输入 woii 误上屏 "我ii" 后，不应把含字母的错误词记入用户词库
+        let st_typo = type_str(&mut engine, "woii");
+        assert_eq!(st_typo.candidates[0].text, "我ii");
+        let committed = engine.process_key(KeyEvent::Space);
+        assert_eq!(committed.committed_text.as_deref(), Some("我ii"));
+
+        let st_w = type_str(&mut engine, "w");
+        assert!(!st_w.candidates.iter().any(|c| c.text == "我ii"));
     }
 
     #[test]

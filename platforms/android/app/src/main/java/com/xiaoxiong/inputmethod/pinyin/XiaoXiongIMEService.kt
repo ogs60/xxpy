@@ -55,6 +55,11 @@ class XiaoXiongIMEService : InputMethodService() {
                 expanded = !expanded
                 refreshUi(EngineBridge.currentState())
             }
+            onCommitRawInput = {
+                expanded = false
+                voiceController.dismiss()
+                applyEngineState(EngineBridge.processKey(EngineKeys.ENTER))
+            }
             onClearInput = {
                 expanded = false
                 voiceController.dismiss()
