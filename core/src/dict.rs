@@ -307,12 +307,26 @@ impl Dictionary {
 
     /// 加载持久化用户词库 TSV（`词条\t拼音\t权重`）
     pub fn load_user_dict_file<P: AsRef<Path>>(&mut self, path: P) -> std::io::Result<usize> {
+        Ok(self.load_user_dict_file_checked(path)?.0)
+    }
+
+    /// 加载持久化用户词库并返回 `(加载条数, 是否存在被过滤的非法/污染条目)`
+    pub(crate) fn load_user_dict_file_checked<P: AsRef<Path>>(
+        &mut self,
+        path: P,
+    ) -> std::io::Result<(usize, bool)> {
         let content = fs::read_to_string(path)?;
         let mut count = 0;
+        let mut had_dirty = false;
         for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
             let Some((word, key, syllable_count, initials, freq)) =
                 Self::parse_user_dict_line(raw_line)
             else {
+                had_dirty = true;
                 continue;
             };
             if freq > 100_000_000 {
@@ -324,7 +338,7 @@ impl Dictionary {
             }
             count += 1;
         }
-        Ok(count)
+        Ok((count, had_dirty))
     }
 
     /// 将用户历史/自造词与磁盘现有内容合并后原子写入 TSV 文件，防止多进程互相覆盖
@@ -394,7 +408,12 @@ impl Dictionary {
     /// 记录用户连续上屏的上下文二元联想（上屏 `prev_word` 后接着上屏 `next_word`）
     pub fn record_next_word(&mut self, prev_word: &str, next_word: &str, next_pinyin: &str) {
         let next_py = normalize_pinyin_key(next_pinyin);
-        if prev_word.is_empty() || next_word.is_empty() || next_py.is_empty() {
+        if prev_word.is_empty()
+            || next_word.is_empty()
+            || next_py.is_empty()
+            || prev_word.bytes().any(|b| b.is_ascii())
+            || next_word.bytes().any(|b| b.is_ascii())
+        {
             return;
         }
         self.user_seq = self.user_seq.saturating_add(1);
@@ -964,5 +983,14 @@ mod tests {
         assert!(d3.lookup_exact("pin yin").iter().any(|e| e.word == "拼音"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_ascii_polluted_user_dict_and_next_word() {
+        let mut d = Dictionary::default();
+        d.boost_word("我ii", "wo", 1);
+        d.record_next_word("我", "-奔驰", "ben chi");
+        assert!(d.lookup_exact("wo").is_empty());
+        assert!(d.lookup_associations("我", 5).is_empty());
     }
 }

@@ -193,7 +193,10 @@ impl PinyinEngine {
     /// 设置并加载用户历史词库文件路径（同目录下自动加载/初始化 `phrases.txt` 自定义短语）
     pub fn set_user_dict_path(&mut self, path: PathBuf) {
         if path.exists() {
-            let _ = self.dict.load_user_dict_file(&path);
+            if let Ok((_, true)) = self.dict.load_user_dict_file_checked(&path) {
+                // 清理历史版本遗留的含 ASCII 污染词条，避免再次显示或写回
+                let _ = self.dict.save_user_dict_file(&path);
+            }
         }
         if let Some(dir) = path.parent() {
             let txt = dir.join("phrases.txt");
@@ -748,7 +751,7 @@ impl PinyinEngine {
                 .to_string()
         };
 
-        if !chosen_pinyin.is_empty() {
+        if !chosen_pinyin.is_empty() && !chosen_str.bytes().any(|b| b.is_ascii()) {
             self.association_count = 0;
             self.record_committed_candidate(&chosen_str, &chosen_pinyin);
         } else {
@@ -857,6 +860,10 @@ impl PinyinEngine {
     }
 
     fn record_committed_candidate(&mut self, word: &str, pinyin: &str) {
+        if word.is_empty() || pinyin.trim().is_empty() || word.bytes().any(|b| b.is_ascii()) {
+            self.clear_association_context();
+            return;
+        }
         self.dict.boost_word(word, pinyin, 1);
 
         // 记录上下文二元联想（刚上屏 last_committed_word 后紧接着上屏 word）
@@ -2357,6 +2364,32 @@ mod tests {
 
         let st_w = type_str(&mut engine, "w");
         assert!(!st_w.candidates.iter().any(|c| c.text == "我ii"));
+    }
+
+    #[test]
+    fn cleans_existing_ascii_polluted_user_dict_on_load() {
+        let dir = std::env::temp_dir().join(format!("xxpy-clean-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user_dict.tsv");
+        std::fs::write(
+            &path,
+            "# XiaoXiong Pinyin user history dictionary\n我\two\t100004552\n我ii\two\t100004468\ni呢\tne\t100004587\n",
+        )
+        .unwrap();
+
+        let mut engine = PinyinEngine::new_empty();
+        engine.set_user_dict_path(path.clone());
+
+        let st_wo = type_str(&mut engine, "wo");
+        assert!(!st_wo.candidates.iter().any(|c| c.text == "我ii"));
+
+        let cleaned = std::fs::read_to_string(&path).unwrap();
+        assert!(cleaned.contains("我\two\t100004552"));
+        assert!(!cleaned.contains("我ii"));
+        assert!(!cleaned.contains("i呢"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
