@@ -166,6 +166,16 @@ class KeyboardView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun toggleSymbols() {
+        layoutMode = if (layoutMode == LayoutMode.PINYIN_26) {
+            LayoutMode.SYMBOLS_123
+        } else {
+            LayoutMode.PINYIN_26
+        }
+        rebuildBoxes(width, height)
+        invalidate()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val totalH = (topPadding + bottomPadding + rowHeightPx * 4 + keyGapY * 3).roundToInt()

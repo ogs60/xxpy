@@ -1,6 +1,9 @@
 package com.xiaoxiong.inputmethod.pinyin
 
+import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
 import android.util.TypedValue
@@ -40,7 +43,7 @@ class XiaoXiongIMEService : InputMethodService() {
     override fun onCreateInputView(): View {
         rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#E6E9EF"))
+            setBackgroundColor(Color.TRANSPARENT)
         }
 
         candidateBar = CandidateBarView(this).apply {
@@ -65,9 +68,42 @@ class XiaoXiongIMEService : InputMethodService() {
                 voiceController.dismiss()
                 applyEngineState(EngineBridge.processKey(EngineKeys.ESCAPE))
             }
+            onOpenSettings = {
+                expanded = false
+                voiceController.dismiss()
+                try {
+                    startActivity(
+                        Intent(this@XiaoXiongIMEService, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Throwable) {
+                    // 忽略系统限制后台启动的异常
+                }
+            }
+            onVoiceClick = {
+                expanded = false
+                voiceController.startVoiceInput()
+            }
+            onSwitchScheme = {
+                EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
+                refreshUi(EngineBridge.currentState())
+            }
+            onToggleSymbols = {
+                expanded = false
+                voiceController.dismiss()
+                keyboardView.toggleSymbols()
+            }
+            onHideKeyboard = {
+                expanded = false
+                voiceController.dismiss()
+                requestHideSelf(0)
+            }
         }
 
-        val bodyFrame = FrameLayout(this)
+        val bodyFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#E6E9EF"))
+        }
 
         keyboardView = KeyboardView(this).apply {
             onKeyAction = { def -> handleVirtualKey(def) }
@@ -155,6 +191,7 @@ class XiaoXiongIMEService : InputMethodService() {
         super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
         if (!isFullscreen) {
             win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         }
     }
 
@@ -162,25 +199,46 @@ class XiaoXiongIMEService : InputMethodService() {
         super.onComputeInsets(outInsets)
         if (isFullscreenMode || !::rootView.isInitialized) return
         val decorH = window?.window?.decorView?.height ?: 0
-        val top = if (rootView.visibility == View.VISIBLE) {
-            if (rootView.height > 0) {
-                val loc = IntArray(2)
-                rootView.getLocationInWindow(loc)
-                loc[1]
-            } else {
-                rootView.measure(
-                    View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                )
-                (decorH - rootView.measuredHeight).coerceAtLeast(0)
-            }
-        } else {
-            decorH
+        if (rootView.visibility != View.VISIBLE) {
+            outInsets.contentTopInsets = decorH
+            outInsets.visibleTopInsets = decorH
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
+            outInsets.touchableRegion.setEmpty()
+            return
         }
-        outInsets.contentTopInsets = top
-        outInsets.visibleTopInsets = top
-        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
-        outInsets.touchableRegion.setEmpty()
+
+        // 将悬浮拼音槽位排除在 contentTopInsets/visibleTopInsets 之外，确保拼音出现/消失时不挤动宿主页面
+        val w: Int
+        val barTop: Int
+        val bottom: Int
+        if (rootView.height > 0) {
+            val rootLoc = IntArray(2)
+            rootView.getLocationInWindow(rootLoc)
+            w = rootView.width
+            barTop = if (candidateBar.height > 0) {
+                candidateBar.getMainBarTopInWindow()
+            } else {
+                rootLoc[1] + candidateBar.floatingHeaderHeightPx
+            }
+            bottom = rootLoc[1] + rootView.height
+        } else {
+            w = resources.displayMetrics.widthPixels
+            rootView.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            barTop = (decorH - rootView.measuredHeight + candidateBar.floatingHeaderHeightPx).coerceAtLeast(0)
+            bottom = decorH
+        }
+
+        outInsets.contentTopInsets = barTop
+        outInsets.visibleTopInsets = barTop
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(0, barTop, w, bottom)
+        val capsuleRect = Rect()
+        if (candidateBar.getFloatingCapsuleWindowRect(capsuleRect)) {
+            outInsets.touchableRegion.union(capsuleRect)
+        }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -214,7 +272,7 @@ class XiaoXiongIMEService : InputMethodService() {
         val st = EngineBridge.currentState()
         val scheme = EngineBridge.getShuangpinScheme(this)
         keyboardView.updateState(st.chineseMode, resolveEnterLabel(), forcedLayout, scheme)
-        candidateBar.render(st, expanded = false)
+        candidateBar.render(st, expanded = false, shuangpinScheme = scheme)
         expandOverlay.visibility = View.GONE
         rootView.requestLayout()
         if (::voiceController.isInitialized) {
@@ -332,13 +390,8 @@ class XiaoXiongIMEService : InputMethodService() {
 
     private fun refreshUi(state: EngineState) {
         if (!::candidateBar.isInitialized || !::keyboardView.isInitialized) return
-        val wasBarVisible = candidateBar.visibility == View.VISIBLE
         val scheme = EngineBridge.getShuangpinScheme(this)
-        candidateBar.render(state, expanded)
-        val isBarVisible = candidateBar.visibility == View.VISIBLE
-        if (wasBarVisible != isBarVisible && ::rootView.isInitialized) {
-            rootView.requestLayout()
-        }
+        candidateBar.render(state, expanded, scheme)
         keyboardView.updateState(state.chineseMode, resolveEnterLabel(), shuangpinScheme = scheme)
         renderExpandOverlay(state)
     }
