@@ -55,7 +55,6 @@ class KeyboardView(context: Context) : View(context) {
     )
 
     var onKeyAction: ((KeyDef) -> Unit)? = null
-    var onSpaceLongPress: (() -> Unit)? = null
     var onModeLongPress: (() -> Unit)? = null
 
     private var layoutMode = LayoutMode.PINYIN_26
@@ -71,8 +70,6 @@ class KeyboardView(context: Context) : View(context) {
     private val longPressRunnables = mutableMapOf<Int, Runnable>()
     private val longPressConsumedPointers = mutableSetOf<Int>()
     private var previewBox: KeyBox? = null
-
-    private val micDrawable = context.getDrawable(R.drawable.ic_mic)?.mutate()
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
@@ -430,20 +427,6 @@ class KeyboardView(context: Context) : View(context) {
                 val hFm = subTextPaint.fontMetrics
                 val hintY = box.rect.top + box.rect.height() * 0.78f - (hFm.ascent + hFm.descent) / 2f
                 canvas.drawText(hint, box.rect.centerX(), hintY, subTextPaint)
-            } else if (box.def.action == KeyAction.SPACE && layoutMode != LayoutMode.NUMBER_9 && micDrawable != null) {
-                val iconSize = dp(15f).roundToInt()
-                val iconRight = (box.rect.right - dp(8f)).roundToInt()
-                val iconLeft = iconRight - iconSize
-                val iconTop = (box.rect.centerY() - iconSize / 2f).roundToInt()
-                micDrawable.setTint(
-                    if (layoutMode == LayoutMode.PINYIN_26 && !chineseMode) Color.parseColor("#15803D")
-                    else Color.parseColor("#6B7280")
-                )
-                micDrawable.setBounds(iconLeft, iconTop, iconRight, iconTop + iconSize)
-                micDrawable.draw(canvas)
-
-                val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(box.def.label, box.rect.centerX() - dp(4f), cy, paint)
             } else {
                 val cy = box.rect.centerY() - (fm.ascent + fm.descent) / 2f
                 canvas.drawText(box.def.label, box.rect.centerX(), cy, paint)
@@ -640,8 +623,7 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     private fun isLongPressKey(action: KeyAction): Boolean {
-        return (action == KeyAction.SPACE && onSpaceLongPress != null) ||
-            (action == KeyAction.MODE_TOGGLE && onModeLongPress != null)
+        return action == KeyAction.MODE_TOGGLE && onModeLongPress != null
     }
 
     private fun scheduleLongPress(pointerId: Int, box: KeyBox) {
@@ -656,7 +638,6 @@ class KeyboardView(context: Context) : View(context) {
             }
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             when (box.def.action) {
-                KeyAction.SPACE -> onSpaceLongPress?.invoke()
                 KeyAction.MODE_TOGGLE -> onModeLongPress?.invoke()
                 else -> Unit
             }

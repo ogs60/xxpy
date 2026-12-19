@@ -119,10 +119,6 @@ class XiaoXiongIMEService : InputMethodService() {
 
         keyboardView = KeyboardView(this).apply {
             onKeyAction = { def -> handleVirtualKey(def) }
-            onSpaceLongPress = {
-                expanded = false
-                voiceController.startVoiceInput()
-            }
             onModeLongPress = {
                 EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
                 refreshUi(EngineBridge.currentState())
