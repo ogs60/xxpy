@@ -86,8 +86,15 @@ class XiaoXiongIMEService : InputMethodService() {
                 voiceController.startVoiceInput()
             }
             onSwitchScheme = {
-                EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
-                refreshUi(EngineBridge.currentState())
+                expanded = false
+                voiceController.dismiss()
+                if (keyboardView.isAlphaLayout()) {
+                    EngineBridge.cycleShuangpinScheme(this@XiaoXiongIMEService)
+                    refreshUi(EngineBridge.currentState())
+                } else {
+                    // 在数字/符号页点“全拼/双拼”时先切回 26 键继续打字，不误改当前方案
+                    refreshUi(EngineBridge.currentState(), KeyboardView.LayoutMode.PINYIN_26)
+                }
             }
             onToggleSymbols = {
                 expanded = false
@@ -398,11 +405,11 @@ class XiaoXiongIMEService : InputMethodService() {
         refreshUi(state)
     }
 
-    private fun refreshUi(state: EngineState) {
+    private fun refreshUi(state: EngineState, forceLayout: KeyboardView.LayoutMode? = null) {
         if (!::candidateBar.isInitialized || !::keyboardView.isInitialized) return
         val scheme = EngineBridge.getShuangpinScheme(this)
         candidateBar.render(state, expanded, scheme)
-        keyboardView.updateState(state.chineseMode, resolveEnterLabel(), shuangpinScheme = scheme)
+        keyboardView.updateState(state.chineseMode, resolveEnterLabel(), forceLayout, shuangpinScheme = scheme)
         renderExpandOverlay(state)
     }
 

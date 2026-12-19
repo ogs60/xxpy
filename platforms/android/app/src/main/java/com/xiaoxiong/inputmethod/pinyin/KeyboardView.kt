@@ -168,6 +168,8 @@ class KeyboardView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun isAlphaLayout(): Boolean = layoutMode == LayoutMode.PINYIN_26
+
     fun toggleSymbols() {
         layoutMode = if (layoutMode == LayoutMode.SYMBOLS_123 || layoutMode == LayoutMode.SYMBOLS_MORE) {
             LayoutMode.PINYIN_26
