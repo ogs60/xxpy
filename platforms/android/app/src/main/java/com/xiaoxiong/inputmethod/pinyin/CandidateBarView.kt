@@ -18,7 +18,7 @@ import android.widget.TextView
 /**
  * 键盘顶部候选栏（1:1 对标讯飞输入法布局，打字全程零垂直跳动）：
  * - 顶部 28dp 透明悬浮槽位：仅在输入拼音时于左上方浮出紧凑拼音胶囊（排除在 contentTopInsets 之外，不影响宿主布局）
- * - 下方固定 44dp 主条：空闲态显示讯飞风格快捷图标工具栏（设置、语音、方案、符号、收起键盘），组词态显示全宽候选词，联想态显示联想词
+ * - 下方固定 44dp 主条：空闲态显示讯飞风格快捷图标工具栏（设置、语音、方案、符号、数字、收起键盘），组词态显示全宽候选词，联想态显示联想词
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
 
@@ -31,6 +31,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     var onVoiceClick: (() -> Unit)? = null
     var onSwitchScheme: (() -> Unit)? = null
     var onToggleSymbols: (() -> Unit)? = null
+    var onToggleNumbers: (() -> Unit)? = null
     var onHideKeyboard: (() -> Unit)? = null
 
     private val preeditSlot: FrameLayout
@@ -108,7 +109,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             setPadding(dp(6), 0, dp(4), 0)
         }
 
-        // 讯飞风格空闲工具栏：小熊设置、话筒语音、方案切换、符号页 | 右侧收起键盘
+        // 讯飞风格空闲工具栏：小熊设置、话筒语音、方案切换、符号页、数字键盘 | 右侧收起键盘
         idleToolbar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -155,6 +156,15 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             setOnClickListener { onToggleSymbols?.invoke() }
         }
 
+        val numberBtn = TextView(context).apply {
+            text = "数字"
+            setTextColor(Color.parseColor("#374151"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { onToggleNumbers?.invoke() }
+        }
+
         val spacer = View(context)
 
         val toolbarSep = View(context).apply {
@@ -174,6 +184,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         idleToolbar.addView(micBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         idleToolbar.addView(schemeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         idleToolbar.addView(symbolBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        idleToolbar.addView(numberBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         idleToolbar.addView(spacer, LayoutParams(0, 1, 1f))
         idleToolbar.addView(toolbarSep, LayoutParams(dp(1), dp(18)))
         idleToolbar.addView(hideBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))

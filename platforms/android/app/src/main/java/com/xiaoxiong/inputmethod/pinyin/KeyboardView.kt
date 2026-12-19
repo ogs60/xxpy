@@ -22,11 +22,13 @@ class KeyboardView(context: Context) : View(context) {
     enum class LayoutMode {
         PINYIN_26,
         SYMBOLS_123,
-        SYMBOLS_MORE
+        SYMBOLS_MORE,
+        NUMBER_9
     }
 
     enum class KeyAction {
         CHAR,
+        RAW_CHAR,
         BACKSPACE,
         SPACE,
         ENTER,
@@ -167,10 +169,20 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     fun toggleSymbols() {
-        layoutMode = if (layoutMode == LayoutMode.PINYIN_26) {
-            LayoutMode.SYMBOLS_123
-        } else {
+        layoutMode = if (layoutMode == LayoutMode.SYMBOLS_123 || layoutMode == LayoutMode.SYMBOLS_MORE) {
             LayoutMode.PINYIN_26
+        } else {
+            LayoutMode.SYMBOLS_123
+        }
+        rebuildBoxes(width, height)
+        invalidate()
+    }
+
+    fun toggleNumbers() {
+        layoutMode = if (layoutMode == LayoutMode.NUMBER_9) {
+            LayoutMode.PINYIN_26
+        } else {
+            LayoutMode.NUMBER_9
         }
         rebuildBoxes(width, height)
         invalidate()
@@ -289,6 +301,42 @@ class KeyboardView(context: Context) : View(context) {
                 )
                 listOf(row1, row2, row3, row4)
             }
+
+            LayoutMode.NUMBER_9 -> {
+                fun numKey(c: Char): KeyDef = KeyDef(c.toString(), KeyAction.RAW_CHAR, c, weight = 1.3f)
+                fun opKey(c: Char, weight: Float = 1.0f): KeyDef =
+                    KeyDef(c.toString(), KeyAction.RAW_CHAR, c, weight = weight, isFunctional = true)
+
+                val row1 = listOf(
+                    opKey('+'),
+                    numKey('1'),
+                    numKey('2'),
+                    numKey('3'),
+                    KeyDef("⌫", KeyAction.BACKSPACE, weight = 1.2f, isFunctional = true)
+                )
+                val row2 = listOf(
+                    opKey('-'),
+                    numKey('4'),
+                    numKey('5'),
+                    numKey('6'),
+                    opKey('/', weight = 1.2f)
+                )
+                val row3 = listOf(
+                    opKey('*'),
+                    numKey('7'),
+                    numKey('8'),
+                    numKey('9'),
+                    opKey('=', weight = 1.2f)
+                )
+                val row4 = listOf(
+                    KeyDef("返回", KeyAction.LAYOUT_ALPHA, weight = 1.0f, isFunctional = true),
+                    KeyDef("空格", KeyAction.SPACE, ' ', weight = 1.3f, isFunctional = true),
+                    numKey('0'),
+                    numKey('.'),
+                    KeyDef(enterLabel, KeyAction.ENTER, weight = 1.2f, isAccent = true)
+                )
+                listOf(row1, row2, row3, row4)
+            }
         }
     }
 
@@ -380,7 +428,7 @@ class KeyboardView(context: Context) : View(context) {
                 val hFm = subTextPaint.fontMetrics
                 val hintY = box.rect.top + box.rect.height() * 0.78f - (hFm.ascent + hFm.descent) / 2f
                 canvas.drawText(hint, box.rect.centerX(), hintY, subTextPaint)
-            } else if (box.def.action == KeyAction.SPACE && micDrawable != null) {
+            } else if (box.def.action == KeyAction.SPACE && layoutMode != LayoutMode.NUMBER_9 && micDrawable != null) {
                 val iconSize = dp(15f).roundToInt()
                 val iconRight = (box.rect.right - dp(8f)).roundToInt()
                 val iconLeft = iconRight - iconSize
@@ -402,7 +450,7 @@ class KeyboardView(context: Context) : View(context) {
 
         // 绘制字母按键放大浮泡预览
         val pv = previewBox
-        if (pv != null && pv.def.action == KeyAction.CHAR && pv.def.label.length <= 2) {
+        if (pv != null && (pv.def.action == KeyAction.CHAR || pv.def.action == KeyAction.RAW_CHAR) && pv.def.label.length <= 2) {
             val pw = pv.rect.width() * 1.25f
             val ph = pv.rect.height() * 1.05f
             val left = (pv.rect.centerX() - pw / 2f).coerceIn(dp(2f), width - pw - dp(2f))
@@ -432,7 +480,7 @@ class KeyboardView(context: Context) : View(context) {
                 if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && activePointers.isNotEmpty()) {
                     val prevEntries = activePointers.entries.toList()
                     for ((pid, pbox) in prevEntries) {
-                        if (pbox.def.action == KeyAction.CHAR || pbox.def.action == KeyAction.APOSTROPHE) {
+                        if (pbox.def.action == KeyAction.CHAR || pbox.def.action == KeyAction.RAW_CHAR || pbox.def.action == KeyAction.APOSTROPHE) {
                             triggerKey(pbox.def)
                             activePointers.remove(pid)
                         }

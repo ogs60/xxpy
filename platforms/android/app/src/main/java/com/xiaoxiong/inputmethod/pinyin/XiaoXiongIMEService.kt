@@ -94,6 +94,11 @@ class XiaoXiongIMEService : InputMethodService() {
                 voiceController.dismiss()
                 keyboardView.toggleSymbols()
             }
+            onToggleNumbers = {
+                expanded = false
+                voiceController.dismiss()
+                keyboardView.toggleNumbers()
+            }
             onHideKeyboard = {
                 expanded = false
                 voiceController.dismiss()
@@ -361,6 +366,11 @@ class XiaoXiongIMEService : InputMethodService() {
                     currentInputConnection?.commitText(def.code.toString(), 1)
                     refreshUi(st)
                 }
+            }
+            KeyboardView.KeyAction.RAW_CHAR -> {
+                // 数字九宫格直接原样上屏，避免中文模式下 '.' 等符号被映射成全角标点
+                currentInputConnection?.commitText(def.code.toString(), 1)
+                refreshUi(EngineBridge.currentState())
             }
             else -> Unit
         }
