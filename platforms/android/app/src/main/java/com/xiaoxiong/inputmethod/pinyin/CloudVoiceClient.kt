@@ -830,7 +830,7 @@ class CloudVoiceClient(
         private const val AAC_BIT_RATE = 24_000
         private const val PREWARM_COOLDOWN_MS = 20_000L
         private const val WARMUP_SKIP_MS = 220L
-        const val SILENCE_AUTO_STOP_MS = 2_000L
+        const val SILENCE_AUTO_STOP_MS = 1_000L
         private const val NO_SPEECH_TIMEOUT_MS = 7_000L
         private const val MIN_SPEECH_RMS = 0.011f
         private val SPECIAL_TAG_REGEX = Regex("<\\|[^|]+\\|>")

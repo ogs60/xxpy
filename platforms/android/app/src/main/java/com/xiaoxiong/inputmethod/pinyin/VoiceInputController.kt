@@ -431,7 +431,7 @@ class VoiceInputController(
         ).toInt()
 
     companion object {
-        private const val PAUSE_HINT_DELAY_MS = 600L
+        private const val PAUSE_HINT_DELAY_MS = 400L
         private val AUTO_STOP_LABEL: String =
             if (CloudVoiceClient.SILENCE_AUTO_STOP_MS % 1000L == 0L) {
                 (CloudVoiceClient.SILENCE_AUTO_STOP_MS / 1000L).toString()
