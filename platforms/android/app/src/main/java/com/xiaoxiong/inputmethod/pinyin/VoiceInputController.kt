@@ -211,7 +211,7 @@ class VoiceInputController(
 
         setMicActiveStyle(true)
         statusText.text = "正在聆听，请说话..."
-        previewText.text = "说完停顿 0.5 秒自动识别上屏（也可手动点「说完」）"
+        previewText.text = "说完停顿 ${AUTO_STOP_LABEL} 秒自动识别上屏（也可手动点「说完」）"
         secondaryAction = SecondaryAction.NONE
         secondaryBtn.visibility = View.GONE
         primaryAction = PrimaryAction.FINISH_LISTENING
@@ -234,7 +234,7 @@ class VoiceInputController(
                 level: Float,
                 elapsedSeconds: Int,
                 hasSpeech: Boolean,
-                pausing: Boolean
+                silenceMs: Long
             ) {
                 if (currentSession != sessionId || !recording) return
                 val scale = 1f + level * 0.24f
@@ -244,9 +244,13 @@ class VoiceInputController(
                 val secs = elapsedSeconds % 60
                 statusText.text = "正在聆听 · %02d:%02d".format(mins, secs)
                 previewText.text = when {
-                    pausing -> "检测到停顿，正在准备识别..."
-                    hasSpeech -> "正在接收语音，停顿 0.5 秒自动上屏"
-                    else -> "请说话，说完停顿 0.5 秒自动识别上屏"
+                    hasSpeech && silenceMs >= PAUSE_HINT_DELAY_MS -> {
+                        val remainMs = (CloudVoiceClient.SILENCE_AUTO_STOP_MS - silenceMs).coerceAtLeast(100L)
+                        val tenths = ((remainMs + 99L) / 100L).toInt()
+                        "停顿中，${tenths / 10}.${tenths % 10} 秒后自动上屏（继续说可延续）"
+                    }
+                    hasSpeech -> "正在接收语音，停顿 ${AUTO_STOP_LABEL} 秒自动上屏"
+                    else -> "请说话，说完停顿 ${AUTO_STOP_LABEL} 秒自动识别上屏"
                 }
             }
 
@@ -425,4 +429,15 @@ class VoiceInputController(
             v.toFloat(),
             context.resources.displayMetrics
         ).toInt()
+
+    companion object {
+        private const val PAUSE_HINT_DELAY_MS = 600L
+        private val AUTO_STOP_LABEL: String =
+            if (CloudVoiceClient.SILENCE_AUTO_STOP_MS % 1000L == 0L) {
+                (CloudVoiceClient.SILENCE_AUTO_STOP_MS / 1000L).toString()
+            } else {
+                val tenths = (CloudVoiceClient.SILENCE_AUTO_STOP_MS + 50L) / 100L
+                "${tenths / 10}.${tenths % 10}"
+            }
+    }
 }

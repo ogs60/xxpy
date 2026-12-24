@@ -42,7 +42,7 @@ class CloudVoiceClient(
 
     interface RecordingCallback {
         fun onStarted()
-        fun onLevelChanged(level: Float, elapsedSeconds: Int, hasSpeech: Boolean, pausing: Boolean)
+        fun onLevelChanged(level: Float, elapsedSeconds: Int, hasSpeech: Boolean, silenceMs: Long)
         fun onAutoStopRequested()
         fun onNoSpeechTimeout()
         fun onMaxDurationReached()
@@ -205,7 +205,8 @@ class CloudVoiceClient(
                             startThreshold
                         }
 
-                        if (hasDetectedSpeech && rawRms < startThreshold) {
+                        // 只在非语音帧上更新环境底噪，避免轻声词/尾音把 activeThreshold 抬高导致提前断句
+                        if (hasDetectedSpeech && rawRms < activeThreshold) {
                             val adapted = ambientRms * 0.92f + rawRms * 0.08f
                             ambientRms = max(0.002f, min(0.25f, adapted))
                         }
@@ -251,10 +252,10 @@ class CloudVoiceClient(
                         val level = max(0f, min(1f, rawRms * 6f))
                         val elapsed = (elapsedMs / 1000L).toInt()
                         val speechSnap = hasDetectedSpeech
-                        val pausingSnap = speechSnap && (now - lastSpeechMs >= 200L)
+                        val silenceMsSnap = if (speechSnap) max(0L, now - lastSpeechMs) else 0L
                         mainHandler.post {
                             if (isRecording) {
-                                callback.onLevelChanged(level, elapsed, speechSnap, pausingSnap)
+                                callback.onLevelChanged(level, elapsed, speechSnap, silenceMsSnap)
                             }
                         }
                     }
@@ -829,7 +830,7 @@ class CloudVoiceClient(
         private const val AAC_BIT_RATE = 24_000
         private const val PREWARM_COOLDOWN_MS = 20_000L
         private const val WARMUP_SKIP_MS = 220L
-        private const val SILENCE_AUTO_STOP_MS = 500L
+        const val SILENCE_AUTO_STOP_MS = 2_000L
         private const val NO_SPEECH_TIMEOUT_MS = 7_000L
         private const val MIN_SPEECH_RMS = 0.011f
         private val SPECIAL_TAG_REGEX = Regex("<\\|[^|]+\\|>")
