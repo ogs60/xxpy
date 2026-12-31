@@ -46,6 +46,16 @@ std::string pageLabel(int pageIndex) {
     return kLabels[pageIndex];
 }
 
+std::string readEnginePreeditForDebug(XxEngine* engine) {
+    if (!engine) return {};
+    EngineState st;
+    if (char* json = xx_engine_state_json(engine)) {
+        ParseEngineState(json, st);
+        xx_string_free(json);
+    }
+    return st.preedit;
+}
+
 } // namespace
 
 // 候选词：点击时把页内索引交给引擎（上屏组词选词或联想选词）。
@@ -275,14 +285,25 @@ bool XiaoXiongEngine::willConsume(uint32_t keyKind, uint32_t codepoint) {
 }
 
 void XiaoXiongEngine::ensureActiveContext(fcitx::InputContext* ic) {
-    if (!ic || ic == activeIc_) return;
+    auto* active = activeIc_.get();
+    if (!ic || ic == active) return;
+    if (std::getenv("XXPY_DEBUG")) {
+        const std::string preedit = readEnginePreeditForDebug(engine_);
+        std::fprintf(stderr,
+                     "[xxpy] switchIC old=%p new=%p frontend=%s program=%s preedit='%s'\n",
+                     static_cast<void*>(active), static_cast<void*>(ic),
+                     std::string(ic->frontendName()).c_str(),
+                     ic->program().c_str(), preedit.c_str());
+    }
     // 焦点切换：旧框的自绘候选窗必须先收起，否则会悬在原地。
     hideOwnWindow();
     // 焦点切到另一个输入框：丢弃旧框未上屏的组词（单引擎模型，与 Windows 一致）。
     if (engine_) xx_engine_reset(engine_);
-    activeIc_ = ic;
+    activeIc_ = ic->watch();
     pendingShift_ = false;
+    shiftClean_ = false;
     hasLastState_ = false;
+    lastState_ = EngineState{};
 }
 
 bool XiaoXiongEngine::ensureOwnWindow() {
@@ -460,23 +481,62 @@ std::string XiaoXiongEngine::subMode(const fcitx::InputMethodEntry&,
 
 void XiaoXiongEngine::activate(const fcitx::InputMethodEntry&,
                                fcitx::InputContextEvent& event) {
-    ensureActiveContext(event.inputContext());
+    auto* ic = event.inputContext();
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr, "[xxpy] activate ic=%p frontend=%s program=%s\n",
+                     static_cast<void*>(ic),
+                     ic ? std::string(ic->frontendName()).c_str() : "(null)",
+                     ic ? ic->program().c_str() : "(null)");
+    }
+    ensureActiveContext(ic);
     maybeSwapFullEngine();
 }
 
 void XiaoXiongEngine::deactivate(const fcitx::InputMethodEntry& entry,
                                  fcitx::InputContextEvent& event) {
+    auto* ic = event.inputContext();
+    if (std::getenv("XXPY_DEBUG")) {
+        std::fprintf(stderr,
+                     "[xxpy] deactivate ic=%p active=%p frontend=%s program=%s\n",
+                     static_cast<void*>(ic),
+                     static_cast<void*>(activeIc_.get()),
+                     ic ? std::string(ic->frontendName()).c_str() : "(null)",
+                     ic ? ic->program().c_str() : "(null)");
+    }
     reset(entry, event);
-    activeIc_ = nullptr;
+    if (ic == activeIc_.get()) activeIc_.unwatch();
 }
 
 void XiaoXiongEngine::reset(const fcitx::InputMethodEntry&,
                             fcitx::InputContextEvent& event) {
+    auto* ic = event.inputContext();
+    auto* active = activeIc_.get();
+    // 单引擎共享模型下，非当前活跃输入框的 reset/deactivate 不得清空活跃框的组词。
+    const bool affectsActive = !active || ic == active;
+    if (std::getenv("XXPY_DEBUG")) {
+        const std::string preedit = readEnginePreeditForDebug(engine_);
+        std::fprintf(stderr,
+                     "[xxpy] reset ic=%p active=%p affects=%d frontend=%s program=%s preedit='%s'\n",
+                     static_cast<void*>(ic), static_cast<void*>(active),
+                     affectsActive ? 1 : 0,
+                     ic ? std::string(ic->frontendName()).c_str() : "(null)",
+                     ic ? ic->program().c_str() : "(null)", preedit.c_str());
+    }
+    if (!affectsActive) {
+        if (ic) {
+            auto& panel = ic->inputPanel();
+            panel.reset();
+            ic->updatePreedit();
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        }
+        return;
+    }
     if (engine_) xx_engine_reset(engine_);
     pendingShift_ = false;
+    shiftClean_ = false;
     hasLastState_ = false;
     lastState_ = EngineState{};
-    clearContext(event.inputContext());
+    clearContext(ic);
 }
 
 void XiaoXiongEngine::selectCandidate(fcitx::InputContext* ic,

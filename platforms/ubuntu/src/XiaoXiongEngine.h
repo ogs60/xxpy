@@ -95,7 +95,7 @@ private:
     XxEngine* engine_ = nullptr;
     std::atomic<XxEngine*> pendingFullEngine_{nullptr};
     std::thread fullDictThread_;
-    fcitx::InputContext* activeIc_ = nullptr;
+    fcitx::TrackableObjectReference<fcitx::InputContext> activeIc_;
     fcitx::AddonManager* manager_ = nullptr;
     CandidateWindow candidateWindow_;
     bool ownWindowTried_ = false;
